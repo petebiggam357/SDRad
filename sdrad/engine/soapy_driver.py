@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import os
+from pathlib import Path
 import queue
 import threading
 import time
@@ -63,6 +65,8 @@ class _SoapyLib:
     _instance: Optional["_SoapyLib"] = None
 
     def __init__(self) -> None:
+        # Keep UHD's startup banner ("[INFO] [UHD] linux; GNU C++ ...") out of the terminal
+        os.environ.setdefault("UHD_LOG_CONSOLE_LEVEL", "warning")
         self.lib: Optional[ctypes.CDLL] = None
         candidates = list(_SOAPY_LIB_CANDIDATES)
         found = ctypes.util.find_library("SoapySDR")
@@ -159,19 +163,78 @@ class _SoapyLib:
         lib.SoapySDRDevice_readStream.restype = c_int
 
 
-def list_soapy_devices(dedup_rtlsdr_serials: Optional[set[str]] = None) -> list[DeviceInfo]:
-    """Enumerate connected SoapySDR receivers, excluding audio soundcards & duplicate RTL-SDRs."""
-    lib = _SoapyLib.get()
-    if lib is None:
-        return []
-    skip_serials = dedup_rtlsdr_serials or set()
+# Real RF receiver drivers probed one-by-one. Never the wildcard "" filter: that also runs
+# SoapyAudio (RtAudio/JACK probing -> "RtApiJack ... error" spam) and SoapyRTLSDR, which tries to
+# claim the dongle our native driver already streams from ("usb_claim_interface error -6") and
+# disturbs its USB control endpoint (cascading "rtlsdr_demod_write_reg failed with -9").
+# "remote" is skipped too (multi-second mDNS network discovery); use Custom SoapySDR args for it.
+_SOAPY_PROBE_DRIVERS = (
+    "hackrf",
+    "airspy",
+    "airspyhf",
+    "sdrplay",
+    "lime",
+    "bladerf",
+    "plutosdr",
+    "miri",
+    "rfspace",
+)
+
+# Known USB vendor IDs per SoapySDR hardware family so Linux sysfs pre-filtering avoids
+# loading/probing absent USB modules (drops discovery from ~2.2s to <5 ms).
+_DRIVER_USB_VIDS: dict[str, frozenset[str]] = {
+    "hackrf": frozenset({"1d50"}),
+    "airspy": frozenset({"1d50"}),
+    "airspyhf": frozenset({"03eb"}),
+    "sdrplay": frozenset({"1df7"}),
+    "lime": frozenset({"1d50", "0403", "04b4"}),
+    "bladerf": frozenset({"2cf0", "1d50"}),
+    "plutosdr": frozenset({"0456"}),
+    "uhd": frozenset({"2500"}),
+    "miri": frozenset({"1df7", "04b4", "10c4"}),
+    "rfspace": frozenset({"0403"}),
+}
+
+
+def _connected_usb_vids() -> Optional[set[str]]:
+    """Return lowercase USB idVendor hex strings from Linux sysfs (<1 ms), or None on non-Linux."""
+    usb_root = Path("/sys/bus/usb/devices")
+    if not usb_root.is_dir():
+        return None
+    vids: set[str] = set()
+    try:
+        for vid_file in usb_root.glob("*/idVendor"):
+            try:
+                vid = vid_file.read_text(encoding="ascii", errors="ignore").strip().lower()
+                if vid:
+                    vids.add(vid)
+            except OSError:
+                continue
+    except OSError:
+        return None
+    return vids
+
+
+def soapy_probe_driver_list(include_rtlsdr: bool, filter_by_usb: bool = False) -> tuple[str, ...]:
+    """Drivers to enumerate; SoapyRTLSDR only when native librtlsdr is unavailable."""
+    drivers = list(_SOAPY_PROBE_DRIVERS)
+    vids = _connected_usb_vids() if filter_by_usb else None
+    if vids is not None:
+        drivers = [d for d in drivers if _DRIVER_USB_VIDS.get(d, frozenset()) & vids]
+        if "2500" in vids:
+            drivers.append("uhd")
+    if include_rtlsdr:
+        drivers.append("rtlsdr")
+    return tuple(drivers)
+
+
+def _enumerate_driver(lib: ctypes.CDLL, driver: str) -> list[dict[str, str]]:
     length = ctypes.c_size_t(0)
     try:
-        res = lib.SoapySDRDevice_enumerateStrArgs(b"", ctypes.byref(length))
+        res = lib.SoapySDRDevice_enumerateStrArgs(f"driver={driver}".encode(), ctypes.byref(length))
     except Exception:
         return []
-
-    devices: list[DeviceInfo] = []
+    found: list[dict[str, str]] = []
     try:
         for i in range(int(length.value)):
             kw = res[i]
@@ -180,11 +243,36 @@ def list_soapy_devices(dedup_rtlsdr_serials: Optional[set[str]] = None) -> list[
                 k = kw.keys[j].decode("utf-8", errors="replace") if kw.keys[j] else ""
                 v = kw.vals[j].decode("utf-8", errors="replace") if kw.vals[j] else ""
                 props[k] = v
+            props.setdefault("driver", driver)
+            found.append(props)
+    finally:
+        if res and length.value > 0:
+            try:
+                lib.SoapySDRKwargsList_clear(res, length.value)
+            except Exception:
+                pass
+    return found
 
-            driver = props.get("driver", "").strip().lower()
+
+def list_soapy_devices(dedup_rtlsdr_serials: Optional[set[str]] = None) -> list[DeviceInfo]:
+    """Enumerate connected SoapySDR receivers (HackRF, Airspy, SDRplay, Lime, ...).
+
+    Audio soundcards are never probed, and RTL-SDR dongles are left to the native driver.
+    """
+    lib = _SoapyLib.get()
+    if lib is None:
+        return []
+    from sdrad.engine.hardware import _RtlSdrLib
+
+    skip_serials = dedup_rtlsdr_serials or set()
+    include_rtl = _RtlSdrLib.get() is None and "*" not in skip_serials
+
+    devices: list[DeviceInfo] = []
+    for drv in soapy_probe_driver_list(include_rtl, filter_by_usb=True):
+        for props in _enumerate_driver(lib, drv):
+            driver = props.get("driver", drv).strip().lower()
             if not driver or driver == "audio":
                 continue
-
             serial = props.get("serial", "").strip()
             if driver == "rtlsdr" and (serial in skip_serials or "*" in skip_serials):
                 continue
@@ -196,14 +284,11 @@ def list_soapy_devices(dedup_rtlsdr_serials: Optional[set[str]] = None) -> list[
 
             friendly = _FRIENDLY_DRIVER_NAMES.get(driver, driver.upper())
             label = props.get("label") or props.get("product") or friendly
-            if friendly.lower() not in label.lower():
-                name = f"{friendly} — {label}"
-            else:
-                name = label
+            name = label if friendly.lower() in label.lower() else f"{friendly} — {label}"
 
             devices.append(
                 DeviceInfo(
-                    index=i,
+                    index=len(devices),
                     name=name,
                     manufacturer=props.get("manufacturer", friendly),
                     product=props.get("product", friendly),
@@ -214,13 +299,6 @@ def list_soapy_devices(dedup_rtlsdr_serials: Optional[set[str]] = None) -> list[
                     soapy_args=args_str,
                 )
             )
-    finally:
-        if res and length.value > 0:
-            try:
-                lib.SoapySDRKwargsList_clear(res, length.value)
-            except Exception:
-                pass
-
     return devices
 
 

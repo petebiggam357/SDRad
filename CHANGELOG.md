@@ -38,4 +38,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - **Cross-Platform Audio, Loaders & Packaging**:
   - Stereo `48 kHz` audio upgrade with PipeWire/PulseAudio, `PortAudio`, `sounddevice`, and `pw-play` fallbacks, plus Windows/macOS `.dll`/`.dylib` library search paths and manual `build-packages.yml` PyInstaller workflow (`ubuntu-24.04`, `windows-latest`, `macos-14`).
 - **Developer & Packaging Tooling**:
-  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 32 automated tests.
+  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 34 automated tests.
+
+### Fixed & Optimized
+- **Smooth Audio & Responsive UI**:
+  - Replaced full-rate stage-1 IIR decimation with a stateful polyphase FIR decimator (`_FirDecimator`), cached NCO phasor tables, and single-pass complex `sosfilt` (cutting DSP CPU time ~3× from ~19.7 ms to ~6.9 ms per block).
+  - Removed the controller lock around DSP block execution (`_on_iq_block`), capped spectrum path tessellation to 384 smoothed points, moved USB/SoapySDR discovery to a background Qt worker, and widened the PipeWire/PulseAudio playback cushion to 140 ms with chunk coalescing.
+- **Zero USB / SoapySDR Collisions & Coalesced I2C Control**:
+  - Replaced wildcard `SoapySDRDevice_enumerateStrArgs("")` with targeted USB-VID driver probing and Linux sysfs RTL-SDR descriptor lookup — eliminating `RtApiJack` errors, `[INFO] [UHD]` startup stalls, and `usb_claim_interface error -6` collisions while streaming.
+  - Upgraded `RtlSdrDevice` to `15 × 128 KB` async URBs with `_async_ready` startup synchronization, uint16 LUT IQ conversion, and a non-blocking coalescing USB control worker that deduplicates `rtlsdr_set_tuner_gain_mode` writes and retries transient Endpoint-0 `-9` transfers cleanly.

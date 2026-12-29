@@ -208,7 +208,7 @@ class SpectrumWidget(QWidget):
 
         # 4. Live FFT Spectrum curve + translucent fill
         if self._psd_db is not None and len(self._psd_db) > 4:
-            pts_count = min(int(w), len(self._psd_db))
+            pts_count = min(384, max(64, int(w)), len(self._psd_db))
             x_old = np.linspace(0.0, 1.0, len(self._psd_db), dtype=np.float32)
             x_new = np.linspace(0.0, 1.0, pts_count, dtype=np.float32)
             vals = np.interp(x_new, x_old, self._psd_db)

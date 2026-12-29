@@ -1,15 +1,20 @@
 """Tests for multi-SDR discovery (RTL-SDR, SoapySDR, rtl_tcp, Demo) and loopback rtl_tcp streaming."""
 
+import os
+from pathlib import Path
 import socket
 import struct
+import tempfile
 import threading
 import time
 
 import numpy as np
 
+from sdrad.engine.controller import RadioController
 from sdrad.engine.hardware import DeviceInfo, discover_all_sdr_devices
 from sdrad.engine.rtltcp_driver import RtlTcpDevice, parse_rtltcp_address
-from sdrad.engine.soapy_driver import _pick_best_sample_rate, list_soapy_devices
+from sdrad.engine.soapy_driver import _pick_best_sample_rate, list_soapy_devices, soapy_probe_driver_list
+from sdrad.presets import UserConfigStore
 
 
 def test_discover_all_sdr_devices_excludes_audio_soundcards():
@@ -38,6 +43,36 @@ def test_soapy_sample_rate_selection_prefers_48k_multiple():
     assert _pick_best_sample_rate(2_500_000, rates) == 2_400_000
     # Soapy enumeration runs safely without throwing
     _ = list_soapy_devices(dedup_rtlsdr_serials={"*"})
+
+
+def test_soapy_probe_driver_list_never_probes_audio_or_rtlsdr_when_excluded(tmp_path: Path):
+    drivers = soapy_probe_driver_list(include_rtlsdr=False)
+    assert "audio" not in drivers
+    assert "rtlsdr" not in drivers
+    assert "hackrf" in drivers
+
+    store = UserConfigStore(path=tmp_path / "settings.json")
+    controller = RadioController(config_store=store, force_demo=True)
+    stderr_fd = 2
+    saved_fd = os.dup(stderr_fd)
+    with tempfile.TemporaryFile() as cap:
+        os.dup2(cap.fileno(), stderr_fd)
+        try:
+            controller.start(use_demo=True)
+            t0 = time.monotonic()
+            devs = controller.list_available_devices(refresh=True)
+            elapsed = time.monotonic() - t0
+            controller.stop()
+        finally:
+            os.dup2(saved_fd, stderr_fd)
+            os.close(saved_fd)
+        cap.seek(0)
+        c_stderr = cap.read().decode("utf-8", errors="replace")
+
+    assert len(devs) >= 2
+    assert elapsed < 1.5, f"Device enumeration took too long: {elapsed:.2f}s"
+    assert "RtApiJack" not in c_stderr
+    assert "usb_claim_interface" not in c_stderr
 
 
 def test_rtltcp_loopback_server_protocol_and_streaming():

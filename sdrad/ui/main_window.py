@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 from typing import Optional
 
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QImage, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -58,6 +59,12 @@ STEP_CHOICES: list[tuple[str, Optional[int]]] = [
     ("100 kHz", 100_000),
     ("200 kHz", 200_000),
 ]
+
+
+class _DeviceScanSignals(QObject):
+    """Delivers background SDR discovery results back onto the Qt GUI thread."""
+
+    finished = pyqtSignal(object)
 
 
 class SettingsDialog(QDialog):
@@ -173,7 +180,7 @@ class SettingsDialog(QDialog):
 
     def _refresh_devices(self) -> None:
         self.device_combo.clear()
-        self._devices = self.controller.list_available_devices()
+        self._devices = self.controller.list_available_devices(refresh=True)
         for dev in self._devices:
             self.device_combo.addItem(dev.display_label, dev)
 
@@ -216,6 +223,9 @@ class MainWindow(QMainWindow):
         self._last_decoded_count: int = -1
         self._last_apt_lines: int = 0
         self._updating_sdr_combo: bool = False
+        self._device_scan_running: bool = False
+        self._scan_signals = _DeviceScanSignals(self)
+        self._scan_signals.finished.connect(self._fill_sdr_combo)
 
         self._build_ui()
         self._setup_shortcuts()
@@ -260,7 +270,7 @@ class MainWindow(QMainWindow):
         refresh_sdr_btn.setFixedWidth(34)
         refresh_sdr_btn.setStyleSheet("padding: 4px 0px; font-size: 15px;")
         refresh_sdr_btn.setToolTip("Rescan USB & SoapySDR receivers")
-        refresh_sdr_btn.clicked.connect(self._populate_sdr_combo)
+        refresh_sdr_btn.clicked.connect(lambda: self._populate_sdr_combo(refresh=True))
         top_row.addWidget(refresh_sdr_btn)
 
         # International Region Selector
@@ -887,11 +897,36 @@ class MainWindow(QMainWindow):
 
     # --- Event Handlers ---
 
-    def _populate_sdr_combo(self) -> None:
+    def _populate_sdr_combo(self, refresh: bool = False) -> None:
+        """Fill the receiver picker. USB/SoapySDR probing (can take seconds) runs off the GUI thread."""
+        cached = self.controller._device_cache
+        if cached is not None and not refresh:
+            self._fill_sdr_combo(cached)
+            return
+        if self._device_scan_running:
+            return
+        self._device_scan_running = True
         self._updating_sdr_combo = True
         try:
             self.sdr_combo.clear()
-            devices = self.controller.list_available_devices()
+            self.sdr_combo.addItem(f"{self.controller.device_label}   (scanning for receivers…)", self.controller.sdr_uri)
+        finally:
+            self._updating_sdr_combo = False
+
+        def _worker() -> None:
+            try:
+                devices = self.controller.list_available_devices(refresh=True)
+            except Exception:
+                devices = []
+            self._scan_signals.finished.emit(devices)
+
+        threading.Thread(target=_worker, name="sdrad-device-scan", daemon=True).start()
+
+    def _fill_sdr_combo(self, devices) -> None:
+        self._device_scan_running = False
+        self._updating_sdr_combo = True
+        try:
+            self.sdr_combo.clear()
             selected_idx = 0
             for idx, dev in enumerate(devices):
                 self.sdr_combo.addItem(dev.display_label, dev.uri)

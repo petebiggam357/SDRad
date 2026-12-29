@@ -91,3 +91,79 @@ def test_live_nooelec_multithreaded_retune_zero_i2c_errors(tmp_path: Path):
     assert "r82xx_set_freq: failed" not in c_stderr, f"Unexpected r82xx_set_freq failure:\n{c_stderr}"
     assert "reg=17" not in c_stderr, f"Unexpected runtime tuning failure:\n{c_stderr}"
     assert controller.freq_hz > 0
+
+
+def test_live_nooelec_coalesced_burst_and_streaming_throughput(tmp_path: Path):
+    """Rapid GUI tune/gain bursts + device enumeration while streaming: zero USB/JACK errors & full throughput."""
+    devices = list_rtlsdr_devices()
+    if not devices:
+        pytest.skip("No RTL-SDR / Nooelec USB hardware connected")
+
+    store = UserConfigStore(path=tmp_path / "settings.json")
+    controller = RadioController(config_store=store, force_demo=False)
+    blocks = [0]
+    orig_cb = controller._on_iq_block
+
+    def _counting_cb(iq, hw_center_hz, sample_rate_hz):
+        blocks[0] += 1
+        orig_cb(iq, hw_center_hz, sample_rate_hz)
+
+    stderr_fd = 2
+    saved_fd = os.dup(stderr_fd)
+    with tempfile.TemporaryFile() as cap:
+        os.dup2(cap.fileno(), stderr_fd)
+        try:
+            controller.start(use_demo=False)
+            src = controller.source
+            assert isinstance(src, RtlSdrDevice)
+            src._callback = _counting_cb
+
+            # Measure clean real-time throughput first
+            time.sleep(0.20)
+            b0 = blocks[0]
+            t0 = time.monotonic()
+            time.sleep(1.0)
+            elapsed = time.monotonic() - t0
+            samples_per_sec = ((blocks[0] - b0) * src.block_samples) / max(elapsed, 1e-3)
+
+            # Re-enumerate devices while streaming (must not collide with open dongle or JACK)
+            t_enum = time.monotonic()
+            devs = controller.list_available_devices(refresh=True)
+            enum_elapsed = time.monotonic() - t_enum
+
+            # Simulate rapid GUI dial spins and RF gain slider drags
+            max_call_ms = 0.0
+            for freq_hz in (96_900_000, 99_500_000, 101_500_000, 107_500_000, 146_520_000, 162_550_000):
+                tc = time.monotonic()
+                controller.tune(freq_hz)
+                max_call_ms = max(max_call_ms, (time.monotonic() - tc) * 1000.0)
+            for g in range(0, 497, 25):
+                tc = time.monotonic()
+                controller.set_rf_gain(False, g)
+                max_call_ms = max(max_call_ms, (time.monotonic() - tc) * 1000.0)
+            assert src.wait_control_idle(2.0)
+            expected_lo = controller._compute_lo_for_target(controller.freq_hz, src.sample_rate_hz)
+            applied_lo = src._applied_hw_freq
+            applied_gain_auto = src._applied_gain_auto
+            controller.stop()
+        finally:
+            os.dup2(saved_fd, stderr_fd)
+            os.close(saved_fd)
+
+        cap.seek(0)
+        c_stderr = cap.read().decode("utf-8", errors="replace")
+
+    assert len(devs) >= 2
+    assert enum_elapsed < 2.0, f"Enumeration took {enum_elapsed:.2f}s"
+    assert max_call_ms < 25.0, f"GUI tune/gain call blocked for {max_call_ms:.1f} ms"
+    assert samples_per_sec >= 0.88 * src.sample_rate_hz, (
+        f"Streaming throughput dropped to {samples_per_sec / 1e6:.2f} MSps "
+        f"(expected >= {0.88 * src.sample_rate_hz / 1e6:.2f} MSps)"
+    )
+    assert applied_lo == expected_lo, f"Hardware LO {applied_lo} != expected {expected_lo}"
+    assert applied_gain_auto is False
+    assert c_stderr.count("reg=17") <= 1, f"Cascading reg=17 errors:\n{c_stderr}"
+    assert c_stderr.count("reg=05") <= 1, f"Cascading reg=05 errors:\n{c_stderr}"
+    assert "usb_claim_interface" not in c_stderr, f"Unexpected usb_claim_interface error:\n{c_stderr}"
+    assert "RtApiJack" not in c_stderr, f"Unexpected RtApiJack error:\n{c_stderr}"
+    assert "[UHD]" not in c_stderr, f"Unexpected UHD startup spam:\n{c_stderr}"

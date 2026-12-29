@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import threading
 from typing import Optional
 
 import numpy as np
@@ -140,9 +141,51 @@ class _ComplexSosFilter:
         self.zi_im.fill(0.0)
 
     def filter(self, x: np.ndarray) -> np.ndarray:
-        re, self.zi_re = signal.sosfilt(self.sos, x.real.astype(np.float64, copy=False), zi=self.zi_re)
-        im, self.zi_im = signal.sosfilt(self.sos, x.imag.astype(np.float64, copy=False), zi=self.zi_im)
-        return (re + 1j * im).astype(np.complex64)
+        # Single complex pass (scipy filters complex data natively) halves per-block overhead
+        zi = self.zi_re + 1j * self.zi_im
+        y, zo = signal.sosfilt(self.sos, x.astype(np.complex128, copy=False), zi=zi)
+        self.zi_re = zo.real.copy()
+        self.zi_im = zo.imag.copy()
+        return y.astype(np.complex64)
+
+
+class _FirDecimator:
+    """Stateful polyphase FIR low-pass + integer decimator (computes only the kept outputs).
+
+    Replaces a full-rate IIR filter followed by `[::D]` slicing, cutting stage-1 cost ~5x
+    because only every D-th output sample is ever computed (`scipy.signal.upfirdn`).
+    """
+
+    def __init__(self, decim: int, input_rate_hz: float, cutoff_hz: float, taps_per_phase: int = 16) -> None:
+        self.decim = max(1, int(decim))
+        ntaps = taps_per_phase * self.decim + 1  # (ntaps - 1) divisible by decim keeps phase math exact
+        self.taps = signal.firwin(
+            ntaps, cutoff_hz, window=("kaiser", 7.0), fs=float(input_rate_hz)
+        ).astype(np.float32)
+        self._ntaps = ntaps
+        self._tail = np.zeros(ntaps - 1, dtype=np.complex64)
+        self._phase = 0
+
+    def reset(self) -> None:
+        self._tail.fill(0.0)
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        if len(x) == 0:
+            return np.zeros(0, dtype=np.complex64)
+        xe = np.concatenate((self._tail, x.astype(np.complex64, copy=False)))
+        n_win = len(xe) - self._ntaps + 1  # number of fully-overlapping (valid) window positions
+        start = self._phase
+        if start >= n_win:
+            out = np.zeros(0, dtype=np.complex64)
+            count = 0
+        else:
+            count = (n_win - 1 - start) // self.decim + 1
+            y = signal.upfirdn(self.taps, xe[start:], up=1, down=self.decim)
+            first = (self._ntaps - 1) // self.decim
+            out = y[first : first + count].astype(np.complex64, copy=False)
+        self._phase = start + count * self.decim - n_win
+        self._tail = xe[-(self._ntaps - 1):].copy()
+        return out
 
 
 class _RealSosFilter:
@@ -172,6 +215,9 @@ class DspPipeline:
         self.sample_rate_hz = int(sample_rate_hz)
         self.fft_size = int(fft_size)
         self.deemphasis_us = int(deemphasis_us)
+        # Serializes GUI-thread configure()/notify_retune() against the real-time DSP thread
+        self._lock = threading.RLock()
+        self._nco_cache: tuple[float, int, Optional[np.ndarray]] = (0.0, 0, None)
 
         self.mode: DemodMode = DemodMode.WFM
         self.bandwidth_hz: int = DEFAULT_BANDWIDTH_HZ[DemodMode.WFM]
@@ -232,10 +278,10 @@ class DspPipeline:
             self.sample_rate_hz
         )
         self._if_rate = AUDIO_SAMPLE_RATE if self._exact_48k else 32_000
-        cutoff = 0.85 / max(1, self._decim1)
-        cutoff = min(0.95, max(0.02, cutoff))
-        sos = signal.butter(6, cutoff, btype="low", output="sos")
-        self._stage1_flt = _ComplexSosFilter(sos)
+        # Cutoff at the stage-1 Nyquist: transition-band aliases land above the 85 kHz WFM
+        # channel filter, and everything that could alias into a channel is >= 65 dB down.
+        cutoff_hz = min(0.5 * self._stage1_rate, 0.45 * self.sample_rate_hz)
+        self._stage1_flt = _FirDecimator(self._decim1, self.sample_rate_hz, cutoff_hz)
 
     def _build_wfm_filters(self) -> None:
         s1_nyq = self._stage1_rate / 2.0
@@ -279,6 +325,10 @@ class DspPipeline:
 
     def notify_retune(self) -> None:
         """Reset transient discriminator/filter state cleanly on frequency change."""
+        with self._lock:
+            self._notify_retune_unlocked()
+
+    def _notify_retune_unlocked(self) -> None:
         self._prev_iq_wfm = 1.0 + 0j
         self._prev_iq_nfm = 1.0 + 0j
         self._deemph_zi.fill(0.0)
@@ -299,6 +349,36 @@ class DspPipeline:
         self.same.reset()
 
     def configure(
+        self,
+        *,
+        sample_rate_hz: Optional[int] = None,
+        mode: Optional[DemodMode] = None,
+        bandwidth_hz: Optional[int] = None,
+        squelch_threshold_db: Optional[float] = None,
+        volume: Optional[float] = None,
+        muted: Optional[bool] = None,
+        deemphasis_us: Optional[int] = None,
+        stereo_fm: Optional[bool] = None,
+        noise_reduction: Optional[bool] = None,
+        ctcss_squelch_hz: Optional[float] = None,
+        enable_digital_decoders: Optional[bool] = None,
+    ) -> None:
+        with self._lock:
+            self._configure_unlocked(
+                sample_rate_hz=sample_rate_hz,
+                mode=mode,
+                bandwidth_hz=bandwidth_hz,
+                squelch_threshold_db=squelch_threshold_db,
+                volume=volume,
+                muted=muted,
+                deemphasis_us=deemphasis_us,
+                stereo_fm=stereo_fm,
+                noise_reduction=noise_reduction,
+                ctcss_squelch_hz=ctcss_squelch_hz,
+                enable_digital_decoders=enable_digital_decoders,
+            )
+
+    def _configure_unlocked(
         self,
         *,
         sample_rate_hz: Optional[int] = None,
@@ -374,11 +454,12 @@ class DspPipeline:
             n_segs = min(max_segs, max(1, avail))
             stride = (total - n) // max(1, n_segs - 1) if n_segs > 1 else n
             acc = np.zeros(n, dtype=np.float64)
-            for s in range(n_segs):
-                start = s * stride
-                seg = iq[start : start + n]
-                spec = np.fft.fftshift(np.fft.fft(seg * self._fft_window))
-                acc += np.abs(spec).astype(np.float64) ** 2
+            # Batched FFT across all Welch segments in one call
+            starts = [s * stride for s in range(n_segs)]
+            segs = np.stack([iq[st : st + n] for st in starts]) * self._fft_window
+            spec = np.fft.fft(segs, axis=1)
+            mag2 = spec.real * spec.real + spec.imag * spec.imag
+            acc = np.fft.fftshift(mag2.sum(axis=0)).astype(np.float64)
             pwr = acc / float(n_segs * max(self._fft_win_pow, 1.0))
 
         psd_db = (10.0 * np.log10(pwr + 1e-18)).astype(np.float32)
@@ -427,8 +508,25 @@ class DspPipeline:
         sample_rate_hz: Optional[int] = None,
     ) -> tuple[np.ndarray, DspTelemetry]:
         """Process one complex64 IQ block into click-free 48 kHz float32 audio + spectrum telemetry."""
+        with self._lock:
+            return self._process_block_unlocked(iq, hw_center_hz, tune_freq_hz, sample_rate_hz)
+
+    def _nco_phasor(self, step: float, n: int) -> np.ndarray:
+        c_step, c_n, c_vec = self._nco_cache
+        if c_vec is None or c_step != step or c_n != n:
+            c_vec = np.exp(1j * step * np.arange(n, dtype=np.float64)).astype(np.complex64)
+            self._nco_cache = (step, n, c_vec)
+        return c_vec
+
+    def _process_block_unlocked(
+        self,
+        iq: np.ndarray,
+        hw_center_hz: int,
+        tune_freq_hz: int,
+        sample_rate_hz: Optional[int] = None,
+    ) -> tuple[np.ndarray, DspTelemetry]:
         if sample_rate_hz is not None and int(sample_rate_hz) != self.sample_rate_hz:
-            self.configure(sample_rate_hz=sample_rate_hz)
+            self._configure_unlocked(sample_rate_hz=sample_rate_hz)
 
         if hw_center_hz != self._last_hw_center_hz:
             self._last_hw_center_hz = hw_center_hz
@@ -483,17 +581,16 @@ class DspPipeline:
         n = len(iq_clean)
         if abs(offset_hz) > 0.5:
             step = -2.0 * math.pi * offset_hz / float(self.sample_rate_hz)
-            phases = self._nco_phase + step * np.arange(n, dtype=np.float64)
+            # Cached unit phasor table rotated by the running phase (no per-block exp())
+            rot = np.complex64(complex(math.cos(self._nco_phase), math.sin(self._nco_phase)))
+            mixed = iq_clean * (self._nco_phasor(step, n) * rot)
             self._nco_phase = float((self._nco_phase + step * n) % (2.0 * math.pi))
-            mixed = iq_clean * np.exp(1j * phases).astype(np.complex64)
         else:
             mixed = iq_clean
 
         # 5. Stage 1 stateful decimation -> stage1_rate (240 kHz or 288 kHz)
         if self._decim1 > 1:
-            flt1 = self._stage1_flt.filter(mixed)
-            s1 = flt1[self._decim1_offset :: self._decim1]
-            self._decim1_offset = (self._decim1 - ((n - self._decim1_offset) % self._decim1)) % self._decim1
+            s1 = self._stage1_flt.process(mixed)
         else:
             s1 = mixed
 

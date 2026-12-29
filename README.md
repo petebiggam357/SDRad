@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.0.1--alpha-38bdf8?style=for-the-badge" alt="Version 0.0.1-alpha" /></a>
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-32%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-34%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Win%20%7C%20macOS-1c2635?style=for-the-badge" alt="Cross-Platform PyQt6" />
   <img src="https://img.shields.io/badge/SDR-RTL--SDR%20%7C%20SoapySDR%20%7C%20rtl__tcp-f59e0b?style=for-the-badge" alt="Multi-SDR Support" />
   <img src="https://img.shields.io/badge/presets-7%20World%20Regions%20%2B%20HF%2FSat-38bdf8?style=for-the-badge" alt="World Presets" />
@@ -55,7 +55,7 @@
 
 | Receiver Family | Backend | Frequency Range | Auto-Detected |
 | :--- | :--- | :--- | :--- |
-| **Nooelec NESDR** (SMArt, SMArt v5, XTR) | Native `librtlsdr.so.2` async (`8 × 64 KB` URBs) | 24 – 1764 MHz *(0.1 – 28.8 MHz Direct Samp)* | Yes |
+| **Nooelec NESDR** (SMArt, SMArt v5, XTR) | Native `librtlsdr.so.2` async (`15 × 128 KB` URBs + coalesced I2C worker) | 24 – 1764 MHz *(0.1 – 28.8 MHz Direct Samp)* | Yes |
 | **RTL-SDR Blog** (V3 / V4) & Generic RTL2832U | Native `librtlsdr.so.2` async | 24 – 1764 MHz *(HF via Direct Samp / Upconv)* | Yes |
 | **HackRF One** | Zero-pip `libSoapySDR` (`CF32`) | 1 MHz – 6 GHz | Yes |
 | **Airspy** (R2, Mini, HF+ Discovery) | Zero-pip `libSoapySDR` (`CF32`) | 1 kHz – 1.8 GHz *(model dependent)* | Yes |
@@ -64,7 +64,7 @@
 | **Remote `rtl_tcp://host:port`** | Pure-Python TCP client (`RTL0` + 5-byte cmds) | Remote tuner range | Manual URI |
 | **Built-in Demo RF Signal Generator** | Synthetic multi-band IQ (`--demo`) | Full band demo | Always available |
 
-> SDRad automatically filters out ALSA audio soundcards from SoapySDR enumeration and deduplicates RTL-SDR devices already claimed by the faster native `librtlsdr.so.2` backend.
+> SDRad uses targeted USB-VID SoapySDR probing and Linux sysfs descriptor lookup so it never probes ALSA/JACK audio modules (`RtApiJack`), never collides with an active `librtlsdr.so.2` stream (`usb_claim_interface error -6`), and keeps startup discovery fast on a background thread.
 
 ---
 
@@ -196,7 +196,7 @@ SDRad/
 │   │   ├── rds_stereo.py      # 19 kHz pilot-locked FM Stereo + 57 kHz RDS/RBDS (PI/PS/RT/PTY)
 │   │   ├── timeshift.py       # 30s Replay/Clip ring buffer, impulse blanker & Wiener voice denoiser
 │   │   ├── decoders.py        # CTCSS detector, AFSK1200 APRS, NOAA SAME alerts & 137 MHz APT image
-│   │   ├── dsp.py             # Exact 48 kHz integer decimation, WFM/NFM/AM/USB/LSB/CW, Welch FFT
+│   │   ├── dsp.py             # Polyphase FIR + exact 48 kHz decimation, WFM/NFM/AM/USB/LSB/CW, Welch FFT
 │   │   ├── audio.py           # Cross-platform stereo audio (PipeWire/Pulse/PortAudio/sounddevice)
 │   │   ├── recorder.py        # Thread-safe 48 kHz 16-bit stereo WAV recorder
 │   │   ├── scanner.py         # Wideband FFT Chatter Scanner, anti-skirt check & round-robin Next
@@ -214,14 +214,14 @@ SDRad/
 ├── .github/workflows/
 │   ├── ci.yml                 # Headless Ubuntu 24.04 pytest CI workflow
 │   └── build-packages.yml     # Manual cross-platform PyInstaller build workflow (Linux/Win/macOS)
-└── tests/                     # 32 unit, DSP, RDS, decoder, CHIRP, multi-SDR & UI tests
+└── tests/                     # 34 unit, DSP, RDS, decoder, CHIRP, multi-SDR & UI tests
 ```
 
 ---
 
 ## Verification & Tests
 
-Run the full automated test suite (32 tests covering FM Stereo + RDS CRC-10/PS/RT, CTCSS, APRS/ISS AFSK1200, NOAA SAME alerts, 137 MHz APT image decoding, 30s Timeshift Replay, Voice Clarity NR, CHIRP `.csv` import/export, international regions, multi-SDR discovery & `rtl_tcp`, live RTL-SDR async streaming, and offscreen PyQt6 UI verification):
+Run the full automated test suite (34 tests covering FM Stereo + RDS CRC-10/PS/RT, CTCSS, APRS/ISS AFSK1200, NOAA SAME alerts, 137 MHz APT image decoding, 30s Timeshift Replay, Voice Clarity NR, CHIRP `.csv` import/export, international regions, multi-SDR discovery & `rtl_tcp`, live RTL-SDR async streaming, and offscreen PyQt6 UI verification):
 
 ```bash
 QT_QPA_PLATFORM=offscreen PYTHONPATH=. pytest -v

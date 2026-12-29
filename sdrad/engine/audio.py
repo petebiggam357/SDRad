@@ -66,7 +66,7 @@ class AudioSink:
         self.sample_rate = int(sample_rate)
         self.channels = 2 if channels >= 2 else 1
         self.backend_name: str = "Null (Silent)"
-        self._queue: queue.Queue[Optional[np.ndarray]] = queue.Queue(maxsize=24)
+        self._queue: queue.Queue[Optional[np.ndarray]] = queue.Queue(maxsize=32)
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
@@ -175,10 +175,10 @@ class AudioSink:
 
         ss = _PaSampleSpec(PA_SAMPLE_FLOAT32LE, self.sample_rate, 2)
         bytes_per_frame = 2 * 4
-        bytes_60ms = int(self.sample_rate * 0.060) * bytes_per_frame
-        bytes_15ms = int(self.sample_rate * 0.015) * bytes_per_frame
-        bytes_10ms = int(self.sample_rate * 0.010) * bytes_per_frame
-        attr = _PaBufferAttr(bytes_60ms * 4, bytes_60ms, bytes_15ms, bytes_10ms, 0xFFFFFFFF)
+        bytes_140ms = int(self.sample_rate * 0.140) * bytes_per_frame
+        bytes_70ms = int(self.sample_rate * 0.070) * bytes_per_frame
+        bytes_25ms = int(self.sample_rate * 0.025) * bytes_per_frame
+        attr = _PaBufferAttr(bytes_140ms * 4, bytes_140ms, bytes_70ms, bytes_25ms, 0xFFFFFFFF)
         err = ctypes.c_int(0)
         handle = lib.pa_simple_new(
             None, b"SDRad", PA_STREAM_PLAYBACK, None, b"Radio Audio",
@@ -297,6 +297,20 @@ class AudioSink:
                 continue
             if buf is None:
                 break
+            # Coalesce up to 2 additional already-queued chunks to cut IPC syscall overhead
+            chunks = [buf]
+            stop_after = False
+            for _ in range(2):
+                try:
+                    nxt = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if nxt is None:
+                    stop_after = True
+                    break
+                chunks.append(nxt)
+            if len(chunks) > 1:
+                buf = np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
             if self._pa_lib is not None and self._pa_handle is not None and self._pa_handle.value:
                 rc = self._pa_lib.pa_simple_write(self._pa_handle, buf.ctypes.data, buf.nbytes, ctypes.byref(err))
                 if rc < 0:
@@ -319,3 +333,5 @@ class AudioSink:
                 except OSError:
                     self._close_backend()
                     self.backend_name = "Null (Audio Disconnected)"
+            if stop_after:
+                break

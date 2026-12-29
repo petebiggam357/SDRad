@@ -6,6 +6,7 @@ import ctypes
 import ctypes.util
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import queue
 import threading
 import time
@@ -170,26 +171,76 @@ class _RtlSdrLib:
             lib.rtlsdr_set_bias_tee.restype = c_int
 
 
+_OPEN_RTLSDR_INDICES: set[int] = set()
+
+
+def _read_linux_sysfs_rtlsdr_strings() -> list[tuple[str, str, str]]:
+    """Read kernel-cached RTL-SDR USB strings from sysfs (<1 ms, zero USB Endpoint-0 traffic)."""
+    usb_root = Path("/sys/bus/usb/devices")
+    if not usb_root.is_dir():
+        return []
+    matches: list[tuple[int, int, str, str, str]] = []
+    try:
+        for dev_dir in usb_root.iterdir():
+            vid_p = dev_dir / "idVendor"
+            pid_p = dev_dir / "idProduct"
+            if not (vid_p.is_file() and pid_p.is_file()):
+                continue
+            try:
+                vid = vid_p.read_text(encoding="ascii", errors="ignore").strip().lower()
+                pid = pid_p.read_text(encoding="ascii", errors="ignore").strip().lower()
+            except OSError:
+                continue
+            if vid != "0bda" or pid not in ("2838", "2832"):
+                continue
+
+            def _read_str(fname: str) -> str:
+                p = dev_dir / fname
+                try:
+                    return p.read_text(encoding="utf-8", errors="replace").strip() if p.is_file() else ""
+                except OSError:
+                    return ""
+
+            try:
+                busnum = int(_read_str("busnum") or "0")
+                devnum = int(_read_str("devnum") or "0")
+            except ValueError:
+                busnum, devnum = 0, 0
+            matches.append((busnum, devnum, _read_str("manufacturer"), _read_str("product"), _read_str("serial")))
+    except OSError:
+        return []
+    matches.sort(key=lambda item: (item[0], item[1]))
+    return [(m[2], m[3], m[4]) for m in matches]
+
+
 def list_rtlsdr_devices() -> list[DeviceInfo]:
-    """Enumerate connected RTL-SDR / Nooelec USB devices."""
+    """Enumerate connected RTL-SDR / Nooelec USB devices without stalling active streams."""
     lib = _RtlSdrLib.get()
     if lib is None:
         return []
     count = int(lib.rtlsdr_get_device_count())
+    sysfs_strings = _read_linux_sysfs_rtlsdr_strings() if count > 0 else []
     devices: list[DeviceInfo] = []
     for idx in range(count):
         raw_name = lib.rtlsdr_get_device_name(idx)
         name = raw_name.decode("utf-8", errors="replace") if raw_name else f"RTL-SDR #{idx}"
-        mfg = ctypes.create_string_buffer(256)
-        prod = ctypes.create_string_buffer(256)
-        ser = ctypes.create_string_buffer(256)
-        rc = lib.rtlsdr_get_device_usb_strings(idx, mfg, prod, ser)
-        if rc == 0:
-            mfg_s = mfg.value.decode("utf-8", errors="replace").strip()
-            prod_s = prod.value.decode("utf-8", errors="replace").strip()
-            ser_s = ser.value.decode("utf-8", errors="replace").strip()
-        else:
+        if len(sysfs_strings) == count:
+            mfg_s, prod_s, ser_s = sysfs_strings[idx]
+            if not prod_s:
+                prod_s = name
+        elif idx in _OPEN_RTLSDR_INDICES:
             mfg_s, prod_s, ser_s = "", name, ""
+        else:
+            mfg = ctypes.create_string_buffer(256)
+            prod = ctypes.create_string_buffer(256)
+            ser = ctypes.create_string_buffer(256)
+            rc = lib.rtlsdr_get_device_usb_strings(idx, mfg, prod, ser)
+            if rc == 0:
+                mfg_s = mfg.value.decode("utf-8", errors="replace").strip()
+                prod_s = prod.value.decode("utf-8", errors="replace").strip()
+                ser_s = ser.value.decode("utf-8", errors="replace").strip()
+            else:
+                mfg_s, prod_s, ser_s = "", name, ""
         devices.append(
             DeviceInfo(
                 index=idx,
@@ -269,7 +320,7 @@ def discover_all_sdr_devices(
 class BaseRFSource:
     """Common interface for live RTL-SDR hardware and the Demo RF Simulator."""
 
-    def __init__(self, sample_rate_hz: int = 1_920_000, block_samples: int = 32_768) -> None:
+    def __init__(self, sample_rate_hz: int = 1_920_000, block_samples: int = 65_536) -> None:
         self.sample_rate_hz = int(sample_rate_hz)
         self.block_samples = int(block_samples)
         self.center_freq_hz: int = 99_750_000
@@ -369,13 +420,26 @@ class RtlSdrDevice(BaseRFSource):
     RTL2832U DVB-T digital AGC is kept OFF (`0`) to avoid distorting analog radio signals.
     """
 
-    NUM_URBS = 8
+    NUM_URBS = 15
+    # Minimum spacing between USB Endpoint-0 I2C tuner writes (R820T PLL settle + RTL2832U I2C bridge)
+    CTRL_MIN_INTERVAL_S = 0.055
+    # uint16 (I | Q<<8) -> complex64 lookup table: one gather instead of 4 float passes per block
+    _IQ_LUT: Optional[np.ndarray] = None
+
+    @classmethod
+    def _iq_lut(cls) -> np.ndarray:
+        if cls._IQ_LUT is None:
+            v = np.arange(65536, dtype=np.uint32)
+            i_part = ((v & 0xFF).astype(np.float32) - 127.4) * (1.0 / 128.0)
+            q_part = ((v >> 8).astype(np.float32) - 127.4) * (1.0 / 128.0)
+            cls._IQ_LUT = (i_part + 1j * q_part).astype(np.complex64)
+        return cls._IQ_LUT
 
     def __init__(
         self,
         device_index: int = 0,
         sample_rate_hz: int = 1_920_000,
-        block_samples: int = 32_768,
+        block_samples: int = 65_536,
     ) -> None:
         super().__init__(sample_rate_hz=sample_rate_hz, block_samples=block_samples)
         self.device_index = int(device_index)
@@ -391,12 +455,25 @@ class RtlSdrDevice(BaseRFSource):
         self._streaming: bool = False
         self._applied_hw_freq: int = 0
         self._applied_sample_rate: int = int(sample_rate_hz)
+        self._applied_gain_auto: Optional[bool] = None
+        self._applied_gain_tenth_db: Optional[int] = None
         self._settle_discards: int = 0
 
-        self._iq_queue: queue.Queue[Optional[tuple[bytes, int, int]]] = queue.Queue(maxsize=16)
+        self._iq_queue: queue.Queue[Optional[tuple[bytes, int, int]]] = queue.Queue(maxsize=32)
         self._single_read_wanted: bool = False
         self._single_read_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=2)
         self._last_retune_ts: float = 0.0
+
+        # Coalescing USB control worker: latest requested freq/gain wins, applied off the GUI thread
+        self._pending_lock = threading.Lock()
+        self._pending_freq: Optional[int] = None
+        self._pending_gain: Optional[tuple[bool, int]] = None
+        self._ctrl_event = threading.Event()
+        self._ctrl_idle = threading.Event()
+        self._ctrl_idle.set()
+        self._ctrl_thread: Optional[threading.Thread] = None
+        self._async_ready = threading.Event()
+        self.i2c_error_count: int = 0
 
         self._usb_thread: Optional[threading.Thread] = None
         self._dsp_thread: Optional[threading.Thread] = None
@@ -479,6 +556,7 @@ class RtlSdrDevice(BaseRFSource):
             self._settle_discards = 1
             self._drain_iq_queue()
             self._hw_open = True
+            _OPEN_RTLSDR_INDICES.add(self.device_index)
 
             self._dsp_thread = threading.Thread(
                 target=self._dsp_worker,
@@ -486,11 +564,78 @@ class RtlSdrDevice(BaseRFSource):
                 daemon=True,
             )
             self._dsp_thread.start()
+            self._ctrl_thread = threading.Thread(
+                target=self._ctrl_worker,
+                name="sdrad-usb-control",
+                daemon=True,
+            )
+            self._ctrl_thread.start()
             self._start_usb_thread_unlocked()
+            # Wait for rtlsdr_read_async to finish allocating URBs before any runtime I2C write
+            self._async_ready.wait(timeout=0.40)
+            self._last_retune_ts = time.monotonic()
+
+    def _ctrl_worker(self) -> None:
+        """Apply coalesced tuner writes with guaranteed spacing so the I2C bridge never saturates."""
+        while not self._closing:
+            self._ctrl_event.wait(0.25)
+            if self._closing:
+                break
+            self._async_ready.wait(timeout=0.40)
+            if self._closing:
+                break
+            with self._pending_lock:
+                self._ctrl_event.clear()
+                freq = self._pending_freq
+                gain = self._pending_gain
+                self._pending_freq = None
+                self._pending_gain = None
+                if freq is None and gain is None:
+                    self._ctrl_idle.set()
+                    continue
+            elapsed = time.monotonic() - self._last_retune_ts
+            if elapsed < self.CTRL_MIN_INTERVAL_S:
+                time.sleep(self.CTRL_MIN_INTERVAL_S - elapsed)
+            with self._ctrl_lock:
+                if self._closing or not self._hw_open or self._lib is None:
+                    break
+                if gain is not None:
+                    self._apply_gain_unlocked(*gain)
+                    if freq is not None:
+                        time.sleep(self.CTRL_MIN_INTERVAL_S)
+                if freq is not None:
+                    self._apply_freq_unlocked(freq)
+                self._last_retune_ts = time.monotonic()
+            with self._pending_lock:
+                if self._pending_freq is None and self._pending_gain is None:
+                    self._ctrl_idle.set()
+        self._ctrl_idle.set()
+
+    def wait_control_idle(self, timeout: float = 2.0) -> bool:
+        """Block until every queued tuner/gain write has reached the hardware (tests & shutdown)."""
+        return self._ctrl_idle.wait(timeout)
+
+    def _apply_freq_unlocked(self, center_hz: int) -> None:
+        assert self._lib is not None
+        actual_hz = self._compute_actual_hw_freq(center_hz, self.upconverter_offset_hz, self.direct_sampling)
+        if actual_hz == self._applied_hw_freq:
+            return
+        rc = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+        if rc != 0:
+            self.i2c_error_count += 1
+            time.sleep(0.030)
+            rc = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+        if rc == 0:
+            self._applied_hw_freq = actual_hz
+            self._settle_discards = 2
+            self._drain_iq_queue()
+        else:
+            self.i2c_error_count += 1
 
     def _start_usb_thread_unlocked(self) -> None:
         if self._usb_thread is not None and self._usb_thread.is_alive():
             return
+        self._async_ready.clear()
         self._usb_thread = threading.Thread(
             target=self._usb_async_loop,
             name="sdrad-usb-async",
@@ -519,6 +664,8 @@ class RtlSdrDevice(BaseRFSource):
             pass
 
     def _on_usb_bytes(self, buf_ptr, length: int, ctx) -> None:  # noqa: ARG002
+        if not self._async_ready.is_set():
+            self._async_ready.set()
         if self._closing or length <= 0:
             return
         if self._settle_discards > 0:
@@ -544,11 +691,9 @@ class RtlSdrDevice(BaseRFSource):
             if item is None or self._closing:
                 break
             raw, hw_freq_hz, sr_hz = item
-            u8 = np.frombuffer(raw, dtype=np.uint8)
-            if len(u8) < 2:
+            if len(raw) < 2:
                 continue
-            f = (u8.astype(np.float32) - 127.4) * (1.0 / 128.0)
-            iq = (f[0::2] + 1j * f[1::2]).astype(np.complex64, copy=False)
+            iq = self._iq_lut()[np.frombuffer(raw, dtype="<u2", count=len(raw) // 2)]
 
             if self._single_read_wanted:
                 self._single_read_wanted = False
@@ -576,10 +721,15 @@ class RtlSdrDevice(BaseRFSource):
         self._closing = True
         self._single_read_wanted = False
         self._callback = None
+        self._ctrl_event.set()
         try:
             self._iq_queue.put_nowait(None)
         except queue.Full:
             pass
+        ctrl_t = self._ctrl_thread
+        if ctrl_t is not None and ctrl_t.is_alive() and ctrl_t is not threading.current_thread():
+            ctrl_t.join(timeout=2.0)
+        self._ctrl_thread = None
         with self._ctrl_lock:
             self._stop_usb_thread_unlocked()
             dsp_t = self._dsp_thread
@@ -587,6 +737,9 @@ class RtlSdrDevice(BaseRFSource):
                 dsp_t.join(timeout=2.0)
             self._dsp_thread = None
             self._hw_open = False
+            self._applied_gain_auto = None
+            self._applied_gain_tenth_db = None
+            _OPEN_RTLSDR_INDICES.discard(self.device_index)
             if self._lib is not None and self._dev and self._dev.value:
                 try:
                     if self.bias_tee and hasattr(self._lib, "rtlsdr_set_bias_tee"):
@@ -601,39 +754,57 @@ class RtlSdrDevice(BaseRFSource):
 
     def _apply_gain_unlocked(self, auto: bool, gain_tenth_db: int) -> None:
         assert self._lib is not None
-        self.gain_auto = bool(auto)
+        want_auto = bool(auto)
         if self.available_gains_tenth_db:
             snapped = min(self.available_gains_tenth_db, key=lambda g: abs(g - int(gain_tenth_db)))
         else:
             snapped = int(gain_tenth_db)
+        self.gain_auto = want_auto
         self.gain_tenth_db = snapped
-        self._lib.rtlsdr_set_tuner_gain_mode(self._dev, 0 if self.gain_auto else 1)
-        if not self.gain_auto:
-            self._lib.rtlsdr_set_tuner_gain(self._dev, snapped)
+
+        if self._applied_gain_auto != want_auto:
+            rc = self._lib.rtlsdr_set_tuner_gain_mode(self._dev, 0 if want_auto else 1)
+            if rc != 0:
+                self.i2c_error_count += 1
+                time.sleep(0.025)
+                rc = self._lib.rtlsdr_set_tuner_gain_mode(self._dev, 0 if want_auto else 1)
+            if rc == 0:
+                self._applied_gain_auto = want_auto
+                if want_auto:
+                    self._applied_gain_tenth_db = None
+                else:
+                    time.sleep(0.020)
+            else:
+                self.i2c_error_count += 1
+
+        if not want_auto and self._applied_gain_tenth_db != snapped:
+            rc = self._lib.rtlsdr_set_tuner_gain(self._dev, snapped)
+            if rc != 0:
+                self.i2c_error_count += 1
+                time.sleep(0.025)
+                rc = self._lib.rtlsdr_set_tuner_gain(self._dev, snapped)
+            if rc == 0:
+                self._applied_gain_tenth_db = snapped
+            else:
+                self.i2c_error_count += 1
 
     def set_center_freq(self, freq_hz: int) -> int:
-        with self._ctrl_lock:
-            self.center_freq_hz = int(freq_hz)
-            if not self._hw_open or self._lib is None:
-                return self.center_freq_hz
-            actual_hz = self._compute_actual_hw_freq(
-                self.center_freq_hz, self.upconverter_offset_hz, self.direct_sampling
-            )
-            if actual_hz != self._applied_hw_freq:
-                # Enforce small >=25 ms spacing between USB I2C retunes so R820T PLL settles cleanly
-                elapsed = time.monotonic() - self._last_retune_ts
-                if elapsed < 0.025:
-                    time.sleep(0.025 - elapsed)
-                self._settle_discards = 2
-                self._drain_iq_queue()
-                rc = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
-                if rc != 0:
-                    time.sleep(0.020)
-                    rc = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
-                self._last_retune_ts = time.monotonic()
-                if rc == 0:
-                    self._applied_hw_freq = actual_hz
+        """Queue a retune (non-blocking). Rapid dial/scanner calls coalesce to the latest value."""
+        self.center_freq_hz = int(freq_hz)
+        if not self._hw_open or self._lib is None:
             return self.center_freq_hz
+        actual_hz = self._compute_actual_hw_freq(
+            self.center_freq_hz, self.upconverter_offset_hz, self.direct_sampling
+        )
+        with self._pending_lock:
+            if self._pending_freq is None and actual_hz == self._applied_hw_freq:
+                return self.center_freq_hz
+            if self._pending_freq == self.center_freq_hz:
+                return self.center_freq_hz
+            self._pending_freq = self.center_freq_hz
+            self._ctrl_idle.clear()
+            self._ctrl_event.set()
+        return self.center_freq_hz
 
     def set_sample_rate(self, rate_hz: int) -> int:
         with self._ctrl_lock:
@@ -654,12 +825,21 @@ class RtlSdrDevice(BaseRFSource):
             return self.sample_rate_hz
 
     def set_gain(self, auto: bool, gain_tenth_db: int = 297) -> None:
-        with self._ctrl_lock:
-            if not self._hw_open or self._lib is None:
-                self.gain_auto = bool(auto)
-                self.gain_tenth_db = int(gain_tenth_db)
-                return
-            self._apply_gain_unlocked(auto, gain_tenth_db)
+        """Queue a gain change (non-blocking). Slider drags coalesce to the final position."""
+        if not self._hw_open or self._lib is None:
+            self.gain_auto = bool(auto)
+            self.gain_tenth_db = int(gain_tenth_db)
+            return
+        if (
+            bool(auto) == self.gain_auto
+            and (auto or int(gain_tenth_db) == self.gain_tenth_db)
+            and self._pending_gain is None
+        ):
+            return
+        with self._pending_lock:
+            self._pending_gain = (bool(auto), int(gain_tenth_db))
+            self._ctrl_idle.clear()
+            self._ctrl_event.set()
 
     def set_ppm(self, ppm: int) -> None:
         with self._ctrl_lock:
@@ -692,7 +872,7 @@ class RtlSdrDevice(BaseRFSource):
             self.upconverter_offset_hz = int(offset_hz)
             if self._hw_open and self._lib is not None:
                 self._applied_hw_freq = 0
-                self.set_center_freq(self.center_freq_hz)
+                self._apply_freq_unlocked(self.center_freq_hz)
 
     def read_block(self) -> np.ndarray:
         if not self._hw_open:
@@ -750,7 +930,7 @@ class SimulatedRFSource(BaseRFSource):
     def __init__(
         self,
         sample_rate_hz: int = 1_920_000,
-        block_samples: int = 32_768,
+        block_samples: int = 65_536,
         pace_realtime: bool = True,
         stations: Optional[tuple[_SimStation, ...]] = None,
     ) -> None:

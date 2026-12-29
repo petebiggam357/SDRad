@@ -103,6 +103,8 @@ class RadioController:
             self.region_id = "americas"
 
         self._lock = threading.RLock()
+        self._devices_lock = threading.Lock()
+        self._device_cache: Optional[list[DeviceInfo]] = None
         self._started = False
 
         # Active tuning state
@@ -151,11 +153,15 @@ class RadioController:
     def set_chatter_event_callback(self, cb: Optional[Callable[[ChatterEvent], None]]) -> None:
         self._on_chatter_event = cb
 
-    def list_available_devices(self) -> list[DeviceInfo]:
-        return discover_all_sdr_devices(
-            saved_rtltcp=self.settings.rtltcp_address,
-            custom_soapy=self.settings.custom_soapy_args,
-        )
+    def list_available_devices(self, refresh: bool = False) -> list[DeviceInfo]:
+        """Return connected SDRs. Cached after the first probe; pass `refresh=True` to rescan USB."""
+        with self._devices_lock:
+            if refresh or self._device_cache is None:
+                self._device_cache = discover_all_sdr_devices(
+                    saved_rtltcp=self.settings.rtltcp_address,
+                    custom_soapy=self.settings.custom_soapy_args,
+                )
+            return list(self._device_cache)
 
     def _freq_bounds(self) -> tuple[int, int]:
         if self.source is not None:
@@ -269,6 +275,8 @@ class RadioController:
             src.bias_tee = self.settings.bias_tee
             src.direct_sampling = self.settings.direct_sampling
             src.upconverter_offset_hz = self.settings.upconverter_offset_hz
+            # Tune to the final LO during open() so startup never issues a second retune
+            src.center_freq_hz = self._compute_lo_for_target(self.freq_hz, src.sample_rate_hz)
             src.open()
             self.source = src
             self.dsp.configure(sample_rate_hz=src.sample_rate_hz)
@@ -728,14 +736,16 @@ class RadioController:
                     pass
 
     def _on_iq_block(self, iq: np.ndarray, hw_center_hz: int, sample_rate_hz: int) -> None:
+        # DSP runs WITHOUT the controller lock so the GUI (snapshot/tune/sliders) never waits
+        # on a block; DspPipeline has its own short lock guarding configure() vs process_block().
+        tune_hz = self.freq_hz
+        audio_48k, telemetry = self.dsp.process_block(
+            iq,
+            hw_center_hz=hw_center_hz,
+            tune_freq_hz=tune_hz,
+            sample_rate_hz=sample_rate_hz,
+        )
         with self._lock:
-            tune_hz = self.freq_hz
-            audio_48k, telemetry = self.dsp.process_block(
-                iq,
-                hw_center_hz=hw_center_hz,
-                tune_freq_hz=tune_hz,
-                sample_rate_hz=sample_rate_hz,
-            )
             self._latest_telemetry = telemetry
 
             # Record decoded digital messages (APRS / NOAA SAME)

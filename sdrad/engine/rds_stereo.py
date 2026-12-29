@@ -89,9 +89,11 @@ class _ComplexSos:
         self.zi_im.fill(0.0)
 
     def filter(self, x: np.ndarray) -> np.ndarray:
-        re, self.zi_re = signal.sosfilt(self.sos, x.real.astype(np.float64, copy=False), zi=self.zi_re)
-        im, self.zi_im = signal.sosfilt(self.sos, x.imag.astype(np.float64, copy=False), zi=self.zi_im)
-        return (re + 1j * im).astype(np.complex64)
+        zi = self.zi_re + 1j * self.zi_im
+        y, zo = signal.sosfilt(self.sos, x.astype(np.complex128, copy=False), zi=zi)
+        self.zi_re = zo.real.copy()
+        self.zi_im = zo.imag.copy()
+        return y.astype(np.complex64)
 
 
 class _RealSos:

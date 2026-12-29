@@ -72,6 +72,12 @@ def test_mainwindow_quick_tune_bands_scan_and_simple_view(tmp_path: Path):
         win._refresh_ui()
         assert 446_000_000 <= controller.freq_hz <= 446_250_000
 
+        # Wait briefly for background USB/SoapySDR device scan to populate the combo
+        scan_deadline = time.monotonic() + 2.5
+        while win._device_scan_running and time.monotonic() < scan_deadline:
+            time.sleep(0.05)
+            app.processEvents()
+
         # Confirm SDR selector combo is populated with Demo + rtl_tcp
         assert win.sdr_combo.count() >= 3
 
