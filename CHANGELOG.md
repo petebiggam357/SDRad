@@ -41,6 +41,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 41 automated tests.
 
 ### Fixed & Optimized
+- **Plug-and-Play Out-of-the-Box Defaults & HF-Override Safety Guard**:
+  - Default startup now tunes directly to **`88.1 MHz` FM Stereo** with auto-detected hardware defaults for Nooelec / RTL-SDR (`1.44 MSps` exact `48 kHz × 30` integer decimation, `45.5 ms` block budget, `32.8 dB` manual R820T gain, `Auto-Squelch`, `Direct Sampling = Off`, `Upconverter = 0 Hz`).
+  - Added 1-click **`Auto-Detect Optimal Defaults`** inside **⚙ Device Settings**, an automatic **HF Override Warning Banner** (`Direct Sampling` / `Upconverter` active above `30 MHz`) with 1-click **`Reset to Normal Tuner`**, and automatic HF-override clearing when entering **ADS-B 1090** mode.
 - **1090 MHz ADS-B Mode-S Aircraft Radar Mode (`sdrad/engine/adsb.py`, Electron Radar Scope)**:
   - Added one-click **`Radio | ✈ ADS-B 1090`** mode switcher in the top bar that seamlessly switches hardware to `1090.0 MHz` at `2.0 MSps` (exact `0.5 µs` Mode-S chip rate) and restores your previous radio station and sample rate when switching back.
   - Built zero-pip vectorized Mode-S DF17/DF18 decoder with exact 24-bit CRC (`0xFFF409`) + 1-bit FEC, ICAO24, Callsign (TC 1–4), Barometric Altitude & Global Even/Odd CPR Lat/Lon (TC 9–18), and Ground Speed / Heading / Vertical Rate (TC 19), plus realistic moving flights in `--demo` mode.

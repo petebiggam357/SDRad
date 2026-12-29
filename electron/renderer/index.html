@@ -47,6 +47,12 @@
       </div>
     </header>
 
+    <!-- HF Override Warning Banner (shown if Direct Sampling or Upconverter is active on VHF/FM/UHF) -->
+    <div id="hfWarnBanner" class="warn-banner hidden">
+      <span id="hfWarnText">HF mode active — normal FM/VHF/UHF reception is bypassed.</span>
+      <button id="hfResetBtn" class="btn btn-xs btn-primary">Reset to Normal Tuner</button>
+    </div>
+
     <!-- 2. Main Radio Faceplate -->
     <section class="faceplate">
       <!-- Left: S-Meter + AF Output -->
@@ -431,6 +437,7 @@
         </label>
       </div>
       <div class="modal-actions">
+        <button type="button" id="resetHwDefaultsBtn" class="btn" style="margin-right:auto">Auto-Detect Optimal Defaults</button>
         <button type="button" id="cancelHwBtn" class="btn">Cancel</button>
         <button type="submit" class="btn btn-primary">Apply Settings</button>
       </div>

@@ -49,6 +49,8 @@ def test_electron_radio_server_bootstrap_cmd_sse_and_pcm_stream():
             assert resp.status == 200
             assert "SDRad" in html
             assert "sqAutoCb" in html
+            assert "hfWarnBanner" in html
+            assert "resetHwDefaultsBtn" in html
 
         # 2. Bootstrap payload
         with urllib.request.urlopen(f"{base}/api/bootstrap", timeout=3.0) as resp:
@@ -81,6 +83,27 @@ def test_electron_radio_server_bootstrap_cmd_sse_and_pcm_stream():
         res_sq_auto = _post_cmd({"cmd": "set_squelch", "auto": True})
         assert res_sq_auto["ok"] is True
         assert controller.settings.squelch_auto is True
+
+        # Reset to auto-detected optimal defaults clears accidental HF overrides
+        _post_cmd({
+            "cmd": "apply_hw_settings",
+            "gain_auto": True,
+            "gain_tenth_db": 200,
+            "sample_rate_hz": 2_400_000,
+            "ppm": 0,
+            "bias_tee": False,
+            "direct_sampling": 2,
+            "upconverter_offset_hz": 125_000_000,
+            "deemphasis_us": 75,
+        })
+        assert controller.settings.direct_sampling == 2
+        res_def = _post_cmd({"cmd": "reset_device_defaults"})
+        assert res_def["ok"] is True
+        assert controller.settings.direct_sampling == 0
+        assert controller.settings.upconverter_offset_hz == 0
+        assert controller.settings.sample_rate_hz == 1_440_000
+        assert controller.settings.gain_auto is False
+        assert controller.settings.gain_tenth_db == 328
 
         # 4. SSE /api/events delivers a valid live frame
         with urllib.request.urlopen(f"{base}/api/events", timeout=3.0) as sse:

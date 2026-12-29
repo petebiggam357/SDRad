@@ -64,7 +64,8 @@ class RadioSettings:
     # Manual 32.8 dB avoids R820T hardware DVB-T AGC front-end overload on local FM broadcast bands
     gain_auto: bool = False
     gain_tenth_db: int = 328
-    sample_rate_hz: int = 1_920_000
+    # 1.44 MSps = exact 48 kHz x 30 integer decimation (<15% CPU, zero audio underruns, crisp spectrum)
+    sample_rate_hz: int = 1_440_000
     ppm: int = 0
     bias_tee: bool = False
     direct_sampling: int = 0
@@ -121,7 +122,7 @@ class UserConfigStore:
 
         lockouts = [int(f) for f in raw.get("lockout_freqs_hz", []) if isinstance(f, (int, float))]
 
-        raw_sr = int(raw.get("sample_rate_hz", 1_920_000))
+        raw_sr = int(raw.get("sample_rate_hz", 1_440_000))
         norm_sr = max(240_000, min(6_000_000, raw_sr))
 
         return RadioSettings(

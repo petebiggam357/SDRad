@@ -877,6 +877,20 @@
     document.getElementById("channelBanner").textContent = `${snap.channel_name}   •   ${modeLabel}`;
     document.getElementById("deviceStatus").textContent = snap.device_label;
 
+    // Warn clearly if HF-only Direct Sampling or Upconverter is active on VHF/FM/UHF (>30 MHz)
+    const hw = snap.hw_settings || {};
+    const hfOverride = (hw.direct_sampling && hw.direct_sampling !== 0) || (hw.upconverter_offset_hz && hw.upconverter_offset_hz !== 0);
+    const showHfWarn = hfOverride && snap.freq_hz >= 30_000_000;
+    const warnEl = document.getElementById("hfWarnBanner");
+    warnEl.classList.toggle("hidden", !showHfWarn);
+    if (showHfWarn) {
+      const reasons = [];
+      if (hw.direct_sampling) reasons.push(`Direct Sampling (${hw.direct_sampling === 2 ? "Q-ADC" : "I-ADC"})`);
+      if (hw.upconverter_offset_hz) reasons.push(`HF Upconverter (+${Math.round(hw.upconverter_offset_hz / 1e6)} MHz)`);
+      document.getElementById("hfWarnText").textContent =
+        `HF override active (${reasons.join(" + ")}) — normal FM / VHF / UHF reception is bypassed.`;
+    }
+
     // Band highlight
     if (prevBand !== snap.band_id) {
       document.querySelectorAll(".band-btn").forEach((b) => b.classList.toggle("active", b.dataset.bandId === snap.band_id));
@@ -1378,6 +1392,15 @@
     };
     document.getElementById("hwSettingsBtn").addEventListener("click", openHwSettingsModal);
     document.getElementById("deviceStatusBtn").addEventListener("click", openHwSettingsModal);
+    document.getElementById("hfResetBtn").addEventListener("click", async () => {
+      await apiCmd("reset_device_defaults");
+      showToast("Reset to normal tuner (optimal auto-detected defaults)");
+    });
+    document.getElementById("resetHwDefaultsBtn").addEventListener("click", async () => {
+      await apiCmd("reset_device_defaults");
+      modal.close();
+      showToast("Applied optimal auto-detected defaults for your SDR");
+    });
     document.getElementById("hwRescanBtn").addEventListener("click", async () => {
       showToast("Scanning receivers...");
       const r = await apiCmd("refresh_sdrs");

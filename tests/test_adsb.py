@@ -88,10 +88,10 @@ def test_controller_switches_between_radio_and_adsb_1090_demo(tmp_path: Path):
         assert adsb_snap["tracked_count"] >= 3
         assert adsb_snap["with_position"] >= 2
 
-        # Switch back to Radio mode and confirm 88.1 MHz & 1.92 MSps are restored
+        # Switch back to Radio mode and confirm 88.1 MHz & 1.44 MSps default are restored
         ctrl.set_app_mode("radio")
         assert ctrl.app_mode == "radio"
         assert ctrl.freq_hz == 88_100_000
-        assert ctrl.source.sample_rate_hz == 1_920_000
+        assert ctrl.source.sample_rate_hz == 1_440_000
     finally:
         ctrl.stop()

@@ -427,6 +427,10 @@ def _handle_command(controller: RadioController, payload: dict[str, Any]) -> dic
         )
         return {"ok": True}
 
+    if cmd == "reset_device_defaults":
+        profile = controller.reset_to_device_defaults()
+        return {"ok": True, "profile": profile}
+
     if cmd == "set_app_mode":
         mode = controller.set_app_mode(str(payload.get("mode", "radio")))
         return {"ok": True, "app_mode": mode}

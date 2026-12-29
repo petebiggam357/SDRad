@@ -152,6 +152,20 @@ html, body {
   gap: 6px;
 }
 
+.warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid var(--amber);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 input[type="text"],
 input[type="number"],
 select {

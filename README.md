@@ -39,6 +39,7 @@
 | Capability | Traditional SDR (e.g., CubicSDR) | **SDRad** |
 | :--- | :--- | :--- |
 | **Desktop Apps** | Single toolkit | **Cross-Platform Electron App** (48 kHz Stereo `AudioWorklet`) **+ Native PyQt6 App** |
+| **Out-of-the-Box Setup** | Manual gain, sample rate & LO setup | Auto-detects connected SDR (`1.44 MSps` exact `48 kHz × 30`, `32.8 dB` R820T gain, `88.1 MHz` FM Stereo) + **Auto-Detect Optimal Defaults** & HF-override safety banner |
 | **Tuning Model** | Raw center LO vs. modem offset math | Single-frequency tabletop radio — type `88.1`, `96.9`, `ch 16`, or `pmr 8` |
 | **Squelch** | Constant manual tweaking per band | **Adaptive Auto-Squelch** (live noise-floor spread + syllable holdover) with manual override |
 | **0 Hz DC Spike** | Manually drag modem away from center | Automatic **+250 kHz LO offset** & rolling DC removal |

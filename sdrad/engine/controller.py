@@ -637,6 +637,10 @@ class RadioController:
                     self.audio.flush()
                     self._flush_audio_listeners()
                     if self.source is not None:
+                        if self.source.direct_sampling != 0:
+                            self.source.set_direct_sampling(0)
+                        if self.source.upconverter_offset_hz != 0:
+                            self.source.set_upconverter_offset(0)
                         self.source.reconfigure(sample_rate_hz=ADSB_SAMPLE_RATE_HZ, center_freq_hz=ADSB_FREQ_HZ)
                     self.app_mode = "adsb"
                     self._log.info("Switched to ADS-B 1090 MHz Aircraft Radar mode (2.0 MSps)")
@@ -658,6 +662,10 @@ class RadioController:
                     self.audio.flush()
                     self._flush_audio_listeners()
                     if self.source is not None:
+                        if self.settings.direct_sampling != 0:
+                            self.source.set_direct_sampling(self.settings.direct_sampling)
+                        if self.settings.upconverter_offset_hz != 0:
+                            self.source.set_upconverter_offset(self.settings.upconverter_offset_hz)
                         self.source.reconfigure(sample_rate_hz=sr, center_freq_hz=target_lo)
                     self.app_mode = "radio"
                     self._log.info("Switched back to Radio mode (%.3f MHz %s, %d Hz)", self.freq_hz / 1e6, self.mode.value, sr)
@@ -801,6 +809,38 @@ class RadioController:
 
     # --- Hardware Settings ---
 
+    def reset_to_device_defaults(self) -> dict[str, int | bool]:
+        """Auto-detect connected SDR hardware and apply optimal plug-and-play settings."""
+        with self._lock:
+            sr = 1_440_000
+            gain_auto = False
+            gain_tenth_db = 328
+            if self.source is not None and not isinstance(self.source, RtlSdrDevice) and not self.source.is_simulator:
+                # Wideband SoapySDR (HackRF / Airspy / SDRplay / LimeSDR)
+                sr = 1_920_000
+                gain_auto = True
+                gain_tenth_db = 320
+
+            self.apply_hardware_settings(
+                gain_auto=gain_auto,
+                gain_tenth_db=gain_tenth_db,
+                sample_rate_hz=sr,
+                ppm=0,
+                bias_tee=False,
+                direct_sampling=0,
+                upconverter_offset_hz=0,
+                deemphasis_us=get_region(self.region_id).deemphasis_us,
+            )
+            self.set_squelch(auto=True)
+            self.set_stereo_fm(True)
+            self._log.info(
+                "Applied auto-detected optimal defaults for %s (sr=%d, gain=%.1fdB, direct_sampling=0, upconv=0)",
+                self.device_label,
+                sr,
+                gain_tenth_db / 10.0,
+            )
+            return {"sample_rate_hz": sr, "gain_auto": gain_auto, "gain_tenth_db": gain_tenth_db}
+
     def apply_hardware_settings(
         self,
         *,
@@ -825,12 +865,14 @@ class RadioController:
 
             self.dsp.configure(sample_rate_hz=sample_rate_hz, deemphasis_us=deemphasis_us)
             if self.source is not None:
+                self.source.set_direct_sampling(direct_sampling)
+                self.source.set_upconverter_offset(upconverter_offset_hz)
                 self.source.set_sample_rate(sample_rate_hz)
                 self.source.set_gain(gain_auto, gain_tenth_db)
                 self.source.set_ppm(ppm)
                 self.source.set_bias_tee(bias_tee)
-                self.source.set_direct_sampling(direct_sampling)
-                self.source.set_upconverter_offset(upconverter_offset_hz)
+                if self.app_mode == "radio":
+                    self._tune_internal(self.freq_hz, force_hw_retune=True)
             self.save_settings()
 
     def save_settings(self) -> None:
