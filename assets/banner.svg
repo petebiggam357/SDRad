@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 1200 320" role="img" aria-label="SDRad — Effortless Normal-Radio SDR Receiver and Chatter Scanner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d131c"/>
+      <stop offset="55%" stop-color="#131e2c"/>
+      <stop offset="100%" stop-color="#0e1722"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="18%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowAmber" cx="84%" cy="30%" r="38%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="emblemBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a2636"/>
+      <stop offset="100%" stop-color="#101824"/>
+    </linearGradient>
+    <linearGradient id="waveStroke" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0" y="0" width="1200" height="320" rx="20" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1200" height="320" rx="20" fill="url(#glowCyan)"/>
+  <rect x="0" y="0" width="1200" height="320" rx="20" fill="url(#glowAmber)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19" fill="none" stroke="#28384c" stroke-width="1.5"/>
+
+  <!-- Subtle background spectrum grid -->
+  <g stroke="#243346" stroke-width="1" opacity="0.45">
+    <line x1="280" y1="252" x2="1130" y2="252"/>
+    <path d="M 280 250 L 330 248 L 365 236 L 390 247 L 455 245 L 490 212 L 515 246 L 610 248 L 650 185 L 676 246 L 760 248 L 815 224 L 845 248 L 930 247 L 975 202 L 1005 247 L 1130 249" fill="none" stroke="url(#waveStroke)" stroke-width="2" opacity="0.35"/>
+  </g>
+
+  <!-- 144x144 Rounded Emblem on Left -->
+  <g transform="translate(68, 88)">
+    <rect x="0" y="0" width="144" height="144" rx="28" fill="url(#emblemBg)" stroke="#334861" stroke-width="2"/>
+    <!-- Radio dial ring -->
+    <circle cx="72" cy="72" r="46" fill="none" stroke="#293b52" stroke-width="5"/>
+    <circle cx="72" cy="72" r="36" fill="#0f1722" stroke="#38bdf8" stroke-width="2"/>
+    <!-- Signal waveform inside dial -->
+    <path d="M 42 74 L 54 74 L 61 54 L 69 90 L 77 48 L 84 82 L 91 74 L 102 74" fill="none" stroke="url(#waveStroke)" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Tuning indicator dot -->
+    <circle cx="101" cy="43" r="5" fill="#f59e0b"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="256" y="138" font-family="Inter, Cantarell, Ubuntu, 'Segoe UI', sans-serif" font-size="56" font-weight="800" fill="#eaf0f6" letter-spacing="0.5">SDRad</text>
+  <text x="258" y="178" font-family="Inter, Cantarell, Ubuntu, 'Segoe UI', sans-serif" font-size="22" font-weight="500" fill="#95a7bc">Effortless tabletop-radio SDR receiver, world presets &amp; chatter scanner</text>
+
+  <!-- Feature Pills -->
+  <g font-family="'JetBrains Mono', 'Ubuntu Mono', monospace" font-size="13" font-weight="600">
+    <rect x="256" y="206" width="166" height="32" rx="16" fill="#14293b" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="339" y="227" text-anchor="middle" fill="#bae6fd">Multi-SDR + Soapy</text>
+
+    <rect x="434" y="206" width="154" height="32" rx="16" fill="#182738" stroke="#3b536e" stroke-width="1.2"/>
+    <text x="511" y="227" text-anchor="middle" fill="#dbe7f3">Normal Radio UX</text>
+
+    <rect x="600" y="206" width="162" height="32" rx="16" fill="#32230c" stroke="#f59e0b" stroke-width="1.2"/>
+    <text x="681" y="227" text-anchor="middle" fill="#fde68a">Chatter Scanner</text>
+
+    <rect x="774" y="206" width="174" height="32" rx="16" fill="#102b1d" stroke="#22c55e" stroke-width="1.2"/>
+    <text x="861" y="227" text-anchor="middle" fill="#bbf7d0">200+ World Presets</text>
+  </g>
+</svg>

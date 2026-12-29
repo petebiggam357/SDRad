@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SDRad
+Comment=Effortless Tabletop-Radio SDR Receiver, World Presets & Chatter Scanner
+# Run ./scripts/install-desktop.sh to generate a launcher pointing to your clone path.
+Exec=sdrad-launcher
+Icon=sdrad
+Terminal=false
+Categories=AudioVideo;Audio;HamRadio;Utility;
+Keywords=sdr;radio;rtl-sdr;nooelec;soapysdr;hackrf;airspy;scanner;fm;airband;marine;

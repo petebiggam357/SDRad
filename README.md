@@ -1,0 +1,222 @@
+<p align="center">
+  <img src="assets/banner.svg" width="100%" alt="SDRad — Effortless tabletop-radio SDR receiver, world presets &amp; chatter scanner" />
+</p>
+
+<p align="center">
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.0.1--alpha-38bdf8?style=for-the-badge" alt="Version 0.0.1-alpha" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-22%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20(PyQt6)-1c2635?style=for-the-badge" alt="Linux PyQt6" />
+  <img src="https://img.shields.io/badge/SDR-RTL--SDR%20%7C%20SoapySDR%20%7C%20rtl__tcp-f59e0b?style=for-the-badge" alt="Multi-SDR Support" />
+  <img src="https://img.shields.io/badge/presets-7%20World%20Regions%20%2B%20HF%2FSat-38bdf8?style=for-the-badge" alt="World Presets" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=for-the-badge" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <strong>Plug in any SDR, pick your region, type a channel or hit Scan for Chatter, and listen like a normal radio.</strong><br/>
+  Nooelec &amp; RTL-SDR Blog • HackRF / Airspy / SDRplay / LimeSDR / bladeRF / PlutoSDR / USRP (SoapySDR) • Network <code>rtl_tcp</code> • 210+ International Presets
+</p>
+
+---
+
+## Interface Preview
+
+**Live Spectrum, Phosphor Waterfall & Active Chatter Scanner** (captured live on a Nooelec/RTL-SDR `R820T` locked onto FM 88.1 MHz):
+
+<p align="center">
+  <img src="assets/screenshot-main.png" width="100%" alt="SDRad live RTL-SDR reception, S-meter, AF output bar, FFT spectrum, phosphor waterfall, and active Chatter Scanner" />
+</p>
+
+**Multi-SDR Selector, Region Switcher & 210+ World Presets Browser:**
+
+<p align="center">
+  <img src="assets/screenshot-world.png" width="100%" alt="SDRad World Presets browser showing international PMR446, European FM, and Demo RF Signal Generator" />
+</p>
+
+---
+
+## Why SDRad vs. Traditional SDR Apps?
+
+| Capability | Traditional SDR (e.g., CubicSDR) | **SDRad** |
+| :--- | :--- | :--- |
+| **Tuning Model** | Raw center LO vs. modem offset math | Single-frequency tabletop radio — type `99.5`, `ch 16`, or `pmr 8` |
+| **0 Hz DC Spike** | Manually drag modem away from center | Automatic **+250 kHz LO offset** & rolling DC removal |
+| **Chatter Scanning** | Manual clicking across spectrum | Wideband `~1.4 MHz` FFT hops, **Hang Time**, **Hold**, **Next >>**, & **Lockout** |
+| **Channel Lists** | DIY bookmarks or Google searches | Built-in regional directories (**FM, WX, Air, Walkie, Marine, Ham, Rail, CB, Sat, HF**) |
+| **International Use** | Manual FM range & de-emphasis edits | One-click **7 World Regions** (`50/75 µs`, Japan Wide-FM, PMR446, AU UHF CB 80ch) |
+| **Audio Path** | Variable resample glitches | Exact `48 kHz` integer decimation (`1.92 / 1.152 MSps`) with stateful SOS filters |
+| **Multi-SDR Switching** | Restart or re-bind streams | Live top-bar dropdown across **RTL-SDR**, **SoapySDR**, **`rtl_tcp`**, & **Demo** |
+
+---
+
+## Supported SDR Hardware
+
+| Receiver Family | Backend | Frequency Range | Auto-Detected |
+| :--- | :--- | :--- | :--- |
+| **Nooelec NESDR** (SMArt, SMArt v5, XTR) | Native `librtlsdr.so.2` async (`8 × 64 KB` URBs) | 24 – 1764 MHz *(0.1 – 28.8 MHz Direct Samp)* | Yes |
+| **RTL-SDR Blog** (V3 / V4) & Generic RTL2832U | Native `librtlsdr.so.2` async | 24 – 1764 MHz *(HF via Direct Samp / Upconv)* | Yes |
+| **HackRF One** | Zero-pip `libSoapySDR` (`CF32`) | 1 MHz – 6 GHz | Yes |
+| **Airspy** (R2, Mini, HF+ Discovery) | Zero-pip `libSoapySDR` (`CF32`) | 1 kHz – 1.8 GHz *(model dependent)* | Yes |
+| **SDRplay** (RSP1A / RSPdx / RSPduo) | Zero-pip `libSoapySDR` (`CF32`) | 1 kHz – 2 GHz | Yes |
+| **LimeSDR / bladeRF / PlutoSDR / USRP (UHD)** | Zero-pip `libSoapySDR` (`CF32`) | Up to 6 GHz | Yes |
+| **Remote `rtl_tcp://host:port`** | Pure-Python TCP client (`RTL0` + 5-byte cmds) | Remote tuner range | Manual URI |
+| **Built-in Demo RF Signal Generator** | Synthetic multi-band IQ (`--demo`) | Full band demo | Always available |
+
+> SDRad automatically filters out ALSA audio soundcards from SoapySDR enumeration and deduplicates RTL-SDR devices already claimed by the faster native `librtlsdr.so.2` backend.
+
+---
+
+## 7 World Regions & 210+ Built-In Presets
+
+Switch regions directly from the top bar — SDRad automatically updates FM band limits, channel step size, FM de-emphasis (`75 µs` vs `50 µs`), weather/VOLMET channels, walkie-talkies, and CB tables:
+
+| Region | FM Band & De-emphasis | Regional Walkie / CB / Highlights |
+| :--- | :--- | :--- |
+| **Americas (US / CA)** | `87.9–107.9 MHz` (200 kHz, `75 µs`) | NOAA WX `1–7`, FRS/GMRS `1–22`, MURS `1–5`, FCC CB `1–40`, Railroad AAR `07–97` |
+| **Europe & UK** | `87.5–108.0 MHz` (100 kHz, `50 µs`) | **PMR446 `1–16`**, Germany **Freenet `1–6`**, **UK FM CB `1–40`**, London/Paris/Frankfurt **VOLMET**, IARU R1 Ham |
+| **Japan (JP)** | **`76.0–95.0 MHz`** (100 kHz, `50 µs`) | Wide-FM (`TBS`, `Bunka`, `Nippon`), **Tokushou 422 MHz** (`L1–L9`, `B01–B11`), JARL `145.000` / `433.000`, Haneda ATIS |
+| **Australia & NZ** | `87.5–108.0 MHz` (100 kHz, `50 µs`) | Exact **80-ch ACMA/RSM UHF CB** (`Ch 5` Emg, `Ch 11` Call, `Ch 18` Campers, `Ch 40` Hwy), CTAF `126.7`, VK/ZL Ham |
+| **Latin America & Brazil** | `76.1–107.9 MHz` (100 kHz, `75 µs`) | Extended FM Brazil, FRS/GMRS, PX/CB `1–40`, `27.555 USB` Intl DX |
+| **Asia-Pacific** | `87.5–108.0 MHz` (100 kHz, `50 µs`) | **409 MHz Public Walkie `1–20`**, **Korea FRS `1–25`**, ASEAN PMR446, Region 3 Ham |
+| **Global / Space & HF** | `76.0–108.0 MHz` (`50 µs`) | **ISS Voice/SSTV (`145.800`)**, **NOAA/METEOR APT (`137 MHz`)**, Radiosondes (`403 MHz`), **WWV/CHU**, `2182 kHz`, **FT8**, **`10m/11m DX`** |
+
+---
+
+## Quick Start
+
+### 1. Install Dependencies (Ubuntu / Pop!_OS / Debian)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-numpy python3-scipy python3-pyqt6 librtlsdr2 libsoapysdr0.8
+```
+
+*(Optional: install `soapysdr-module-all` for HackRF, Airspy, LimeSDR, bladeRF, and USRP support.)*
+
+### 2. Clone & Launch
+
+```bash
+git clone https://github.com/<your-username>/SDRad.git
+cd SDRad
+./sdrad-launcher
+```
+
+Or run via Python module:
+
+```bash
+python3 -m sdrad
+```
+
+### 3. Optional: Desktop App Menu Launcher & Non-Root USB Rules
+
+```bash
+# Add SDRad with its SVG icon to your Linux application menu:
+./scripts/install-desktop.sh
+
+# Allow non-root USB access for Nooelec / RTL-SDR Blog dongles:
+sudo cp udev/99-sdrad-rtlsdr.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+echo "blacklist dvb_usb_rtl28xxu" | sudo tee /etc/modprobe.d/blacklist-rtlsdr.conf
+```
+
+*(Unplug and replug your RTL-SDR dongle after applying the rules.)*
+
+---
+
+## CLI Options
+
+| Flag | Description |
+| :--- | :--- |
+| `--sdr soapy:driver=hackrf` | Select any SDR URI (`auto`, `rtlsdr:0`, `soapy:driver=...`, `rtltcp://host:1234`, `sim:demo`) |
+| `--region europe` | Pick world region (`americas`, `europe`, `japan`, `au_nz`, `latam`, `asia`, `global`) |
+| `--band marine` | Start on a specific band (`fm`, `wx`, `air`, `walkie`, `marine`, `ham2m`, `ham70cm`, `rail`, `cb`, `sat`, `hf`, `free`) |
+| `--freq "ch 16"` | Jump straight to a frequency or channel (`"99.5"`, `"pmr 8"`, `"uhfcb 40"`, `"iss"`) |
+| `--scan` | Start the Chatter Scanner immediately on launch |
+| `--simple` | Launch in compact **Simple View** (hides spectrum/waterfall) |
+| `--demo` | Start with the built-in Demo RF Signal Generator |
+
+---
+
+## Quick-Tune Examples
+
+Press `/` (or `Ctrl+L`) and type naturally:
+
+| What You Type | Where SDRad Tunes | Auto Mode |
+| :--- | :--- | :--- |
+| `99.5` or `fm 101.5` | `99.500 MHz` / `101.500 MHz` FM Broadcast | `WFM` |
+| `wx 1` or `noaa 1` | `162.550 MHz` NOAA Weather Channel 1 | `NFM` |
+| `marine 16` (or `ch 16` in Marine) | `156.800 MHz` Marine VHF Distress & Calling | `NFM` |
+| `frs 5` or `gmrs 20` | `462.6625 MHz` / `462.6750 MHz` Walkie-Talkie | `NFM` |
+| `murs 3` | `151.940 MHz` VHF MURS Walkie-Talkie | `NFM` |
+| `pmr 8` / `freenet 1` | `446.09375 MHz` EU PMR446 Ch 8 / `149.025 MHz` DE Freenet | `NFM` |
+| `uhfcb 40` / `ukcb 19` | `477.400 MHz` AU/NZ Highway / `27.78125 MHz` UK FM CB | `NFM` |
+| `tokushou l1` / `cn409 1` | `422.050 MHz` Japan / `409.750 MHz` Asia Public Walkie | `NFM` |
+| `iss` / `wwv 10` / `10m` | `145.800 MHz` ISS / `10.000 MHz` WWV / `28.400 MHz` 10m DX | `NFM/AM/USB` |
+| `guard` or `123.45` | `121.500 MHz` / `123.450 MHz` Airband ATC | `AM` |
+| `cb 19` | `27.185 MHz` CB Highway / Trucker Chatter | `AM` |
+| `aar 42` | `160.740 MHz` Railroad AAR Channel 42 | `NFM` |
+| `5.8 ghz` | `5800.000 MHz` (requires capable wideband SDR e.g. HackRF) | `NFM` |
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `/` or `Ctrl+L` | Focus Quick-Tune frequency / channel input |
+| `Left` / `Right` | Step frequency down / up (`Shift` for 10× step) |
+| `Up` / `Down` | Next / Previous named channel in current band |
+| `S` | Start / Stop **Chatter Scanner** |
+| `N` | Jump to **Next Active Station** (round-robin, no lockout) |
+| `Space` | Toggle **Hold** while scanning (or **Mute** while listening) |
+| `L` | **Lockout** current noisy/continuous frequency |
+| `M` | Mute / Unmute audio |
+| `Alt+1` – `Alt+9` | Jump to Saved Presets 1–9 |
+
+---
+
+## Architecture
+
+```text
+SDRad/
+├── sdrad/
+│   ├── international.py       # 7 world regions, regional channel tables & 210+ global presets
+│   ├── bands.py               # Region-aware band builder & universal Quick-Tune parser
+│   ├── presets.py             # JSON persistence (~/.config/sdrad/settings.json)
+│   ├── main.py                # CLI entrypoint (--sdr, --region, --band, --freq, --scan, --simple)
+│   ├── engine/
+│   │   ├── hardware.py        # Native librtlsdr.so.2 async driver + unified SDR discovery & factory
+│   │   ├── soapy_driver.py    # Zero-pip ctypes libSoapySDR CF32 driver (HackRF, Airspy, SDRplay, etc.)
+│   │   ├── rtltcp_driver.py   # Pure-Python rtl_tcp://host:port network SDR client
+│   │   ├── dsp.py             # Exact 48 kHz integer decimation, WFM/NFM/AM/USB/LSB/CW, Welch FFT
+│   │   ├── audio.py           # Low-latency ctypes libpulse-simple.so.0 (PipeWire/PulseAudio) sink
+│   │   ├── recorder.py        # Thread-safe 48 kHz 16-bit WAV audio recorder (manual + auto-chatter)
+│   │   ├── scanner.py         # Wideband FFT Chatter Scanner, anti-skirt check & round-robin Next
+│   │   └── controller.py      # Thread-safe RadioController orchestrating all subsystems
+│   └── ui/
+│       ├── theme.py           # High-contrast WCAG AA slate/cyan/amber radio stylesheet
+│       ├── smeter_widget.py   # Custom QPainter S-Meter, squelch badge & live AF level bar
+│       ├── dial_widget.py     # Tactile analog Rotary Tuning Knob
+│       ├── spectrum_widget.py # Interactive Band Scale + 60 FPS Spectrum & Phosphor Waterfall
+│       └── main_window.py     # Tabletop Radio Faceplate, Multi-SDR/Region controls & World Browser
+├── assets/                    # Hero banner SVG, app icon SVG & product screenshots
+├── scripts/install-desktop.sh # Portable Linux desktop launcher installer
+├── udev/99-sdrad-rtlsdr.rules # Non-root RTL-SDR USB permissions rules
+├── .github/workflows/ci.yml   # Headless Ubuntu 24.04 pytest CI workflow
+└── tests/                     # 22 unit, DSP, scanner, multi-SDR, loopback & offscreen UI tests
+```
+
+---
+
+## Verification & Tests
+
+Run the full automated test suite (22 tests covering Quick-Tune parser, international regions & preset tables, multi-SDR discovery & `rtl_tcp` loopback streaming, all 6 demodulators including exact `48 kHz` integer decimation, Chatter Scanner anti-skirt filtering & round-robin `Next >>`, live RTL-SDR async streaming & retuning, and offscreen PyQt6 UI verification):
+
+```bash
+QT_QPA_PLATFORM=offscreen PYTHONPATH=. pytest -v
+```
+
+---
+
+## Contributing & License
+
+Contributions for additional regional presets, Quick-Tune aliases, and SDR backends are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md). Licensed under the [MIT License](LICENSE).

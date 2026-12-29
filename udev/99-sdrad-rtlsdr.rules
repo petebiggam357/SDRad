@@ -1,0 +1,11 @@
+# SDRad non-root USB access rules for RTL2832U / Nooelec NESDR / RTL-SDR Blog receivers
+# Install:
+#   sudo cp udev/99-sdrad-rtlsdr.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# Also blacklist the kernel DVB-T TV driver if it claims your dongle:
+#   echo "blacklist dvb_usb_rtl28xxu" | sudo tee /etc/modprobe.d/blacklist-rtlsdr.conf
+# Then unplug and replug your SDR.
+
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2832", ENV{ID_SOFTWARE_RADIO}="1", MODE="0660", TAG+="uaccess"
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", ENV{ID_SOFTWARE_RADIO}="1", MODE="0660", TAG+="uaccess"

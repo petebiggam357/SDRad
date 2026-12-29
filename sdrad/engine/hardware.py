@@ -1,0 +1,860 @@
+"""Direct ctypes driver for Nooelec / RTL-SDR (librtlsdr.so.2) + Simulated RF Source."""
+
+from __future__ import annotations
+
+import ctypes
+from dataclasses import dataclass
+import math
+import queue
+import threading
+import time
+from typing import Callable, Optional
+
+import numpy as np
+
+
+_TUNER_NAMES = {
+    0: "Unknown",
+    1: "Elonics E4000",
+    2: "Fitipower FC0012",
+    3: "Fitipower FC0013",
+    4: "FCI FC2580",
+    5: "Rafael Micro R820T",
+    6: "Rafael Micro R828D",
+}
+
+
+@dataclass(frozen=True)
+class DeviceInfo:
+    index: int
+    name: str
+    manufacturer: str
+    product: str
+    serial: str
+    is_simulator: bool = False
+    uri: str = ""
+    backend: str = "rtlsdr"  # "rtlsdr", "soapysdr", "rtltcp", "sim"
+    soapy_args: str = ""
+
+    @property
+    def display_label(self) -> str:
+        if self.is_simulator or self.backend == "sim":
+            return "Demo RF Signal Generator"
+        if self.backend == "rtltcp":
+            return self.name
+        if self.backend == "soapysdr":
+            return f"{self.name} (SoapySDR)"
+        prod = self.product or self.name
+        mfg_low = self.manufacturer.lower()
+        prod_low = prod.lower()
+        if "nooelec" in mfg_low or "nesdr" in prod_low:
+            return f"Nooelec {prod} (#{self.index})"
+        if "rtl-sdr blog" in mfg_low or "blog" in prod_low:
+            return f"RTL-SDR Blog {prod} (#{self.index})"
+        return f"RTL-SDR / Nooelec {prod} (#{self.index})"
+
+
+_ASYNC_CB_TYPE = ctypes.CFUNCTYPE(
+    None,
+    ctypes.POINTER(ctypes.c_ubyte),
+    ctypes.c_uint32,
+    ctypes.c_void_p,
+)
+
+
+class _RtlSdrLib:
+    """Lazy-loaded singleton ctypes wrapper for librtlsdr with explicit 64-bit pointer types."""
+
+    _instance: Optional["_RtlSdrLib"] = None
+
+    def __init__(self) -> None:
+        self.lib: Optional[ctypes.CDLL] = None
+        for name in ("librtlsdr.so.2", "librtlsdr.so.0", "librtlsdr.so"):
+            try:
+                self.lib = ctypes.CDLL(name)
+                break
+            except OSError:
+                continue
+        if self.lib is not None:
+            self._configure_signatures(self.lib)
+
+    @classmethod
+    def get(cls) -> Optional[ctypes.CDLL]:
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance.lib
+
+    @staticmethod
+    def _configure_signatures(lib: ctypes.CDLL) -> None:
+        c_vp = ctypes.c_void_p
+        c_int = ctypes.c_int
+        c_uint32 = ctypes.c_uint32
+        c_char_p = ctypes.c_char_p
+
+        lib.rtlsdr_get_device_count.argtypes = []
+        lib.rtlsdr_get_device_count.restype = c_uint32
+
+        lib.rtlsdr_get_device_name.argtypes = [c_uint32]
+        lib.rtlsdr_get_device_name.restype = c_char_p
+
+        lib.rtlsdr_get_device_usb_strings.argtypes = [c_uint32, c_char_p, c_char_p, c_char_p]
+        lib.rtlsdr_get_device_usb_strings.restype = c_int
+
+        lib.rtlsdr_open.argtypes = [ctypes.POINTER(c_vp), c_uint32]
+        lib.rtlsdr_open.restype = c_int
+
+        lib.rtlsdr_close.argtypes = [c_vp]
+        lib.rtlsdr_close.restype = c_int
+
+        lib.rtlsdr_set_center_freq.argtypes = [c_vp, c_uint32]
+        lib.rtlsdr_set_center_freq.restype = c_int
+
+        lib.rtlsdr_get_center_freq.argtypes = [c_vp]
+        lib.rtlsdr_get_center_freq.restype = c_uint32
+
+        lib.rtlsdr_set_freq_correction.argtypes = [c_vp, c_int]
+        lib.rtlsdr_set_freq_correction.restype = c_int
+
+        lib.rtlsdr_get_tuner_type.argtypes = [c_vp]
+        lib.rtlsdr_get_tuner_type.restype = c_int
+
+        lib.rtlsdr_get_tuner_gains.argtypes = [c_vp, ctypes.POINTER(c_int)]
+        lib.rtlsdr_get_tuner_gains.restype = c_int
+
+        lib.rtlsdr_set_tuner_gain.argtypes = [c_vp, c_int]
+        lib.rtlsdr_set_tuner_gain.restype = c_int
+
+        lib.rtlsdr_set_tuner_gain_mode.argtypes = [c_vp, c_int]
+        lib.rtlsdr_set_tuner_gain_mode.restype = c_int
+
+        lib.rtlsdr_set_sample_rate.argtypes = [c_vp, c_uint32]
+        lib.rtlsdr_set_sample_rate.restype = c_int
+
+        lib.rtlsdr_get_sample_rate.argtypes = [c_vp]
+        lib.rtlsdr_get_sample_rate.restype = c_uint32
+
+        lib.rtlsdr_set_agc_mode.argtypes = [c_vp, c_int]
+        lib.rtlsdr_set_agc_mode.restype = c_int
+
+        lib.rtlsdr_set_direct_sampling.argtypes = [c_vp, c_int]
+        lib.rtlsdr_set_direct_sampling.restype = c_int
+
+        lib.rtlsdr_reset_buffer.argtypes = [c_vp]
+        lib.rtlsdr_reset_buffer.restype = c_int
+
+        lib.rtlsdr_read_sync.argtypes = [c_vp, c_vp, c_int, ctypes.POINTER(c_int)]
+        lib.rtlsdr_read_sync.restype = c_int
+
+        lib.rtlsdr_read_async.argtypes = [c_vp, _ASYNC_CB_TYPE, c_vp, c_uint32, c_uint32]
+        lib.rtlsdr_read_async.restype = c_int
+
+        lib.rtlsdr_cancel_async.argtypes = [c_vp]
+        lib.rtlsdr_cancel_async.restype = c_int
+
+        if hasattr(lib, "rtlsdr_set_bias_tee"):
+            lib.rtlsdr_set_bias_tee.argtypes = [c_vp, c_int]
+            lib.rtlsdr_set_bias_tee.restype = c_int
+
+
+def list_rtlsdr_devices() -> list[DeviceInfo]:
+    """Enumerate connected RTL-SDR / Nooelec USB devices."""
+    lib = _RtlSdrLib.get()
+    if lib is None:
+        return []
+    count = int(lib.rtlsdr_get_device_count())
+    devices: list[DeviceInfo] = []
+    for idx in range(count):
+        raw_name = lib.rtlsdr_get_device_name(idx)
+        name = raw_name.decode("utf-8", errors="replace") if raw_name else f"RTL-SDR #{idx}"
+        mfg = ctypes.create_string_buffer(256)
+        prod = ctypes.create_string_buffer(256)
+        ser = ctypes.create_string_buffer(256)
+        rc = lib.rtlsdr_get_device_usb_strings(idx, mfg, prod, ser)
+        if rc == 0:
+            mfg_s = mfg.value.decode("utf-8", errors="replace").strip()
+            prod_s = prod.value.decode("utf-8", errors="replace").strip()
+            ser_s = ser.value.decode("utf-8", errors="replace").strip()
+        else:
+            mfg_s, prod_s, ser_s = "", name, ""
+        devices.append(
+            DeviceInfo(
+                index=idx,
+                name=name,
+                manufacturer=mfg_s,
+                product=prod_s,
+                serial=ser_s,
+                is_simulator=False,
+                uri=f"rtlsdr:{idx}",
+                backend="rtlsdr",
+            )
+        )
+    return devices
+
+
+def discover_all_sdr_devices(
+    saved_rtltcp: str = "127.0.0.1:1234",
+    custom_soapy: str = "",
+) -> list[DeviceInfo]:
+    """Enumerate all connected RTL-SDR, SoapySDR, rtl_tcp network, and Demo simulator sources."""
+    from sdrad.engine.soapy_driver import list_soapy_devices
+
+    devices: list[DeviceInfo] = list_rtlsdr_devices()
+    dedup_serials: set[str] = set()
+    if devices:
+        for d in devices:
+            if d.serial:
+                dedup_serials.add(d.serial)
+        # Avoid duplicate generic RTL-SDR entries when native librtlsdr already found them
+        dedup_serials.add("*")
+
+    for sd in list_soapy_devices(dedup_rtlsdr_serials=dedup_serials):
+        devices.append(sd)
+
+    if custom_soapy.strip():
+        devices.append(
+            DeviceInfo(
+                index=-2,
+                name=f"Custom: {custom_soapy.strip()}",
+                manufacturer="SoapySDR",
+                product=custom_soapy.strip(),
+                serial="",
+                is_simulator=False,
+                uri=f"soapy:{custom_soapy.strip()}",
+                backend="soapysdr",
+                soapy_args=custom_soapy.strip(),
+            )
+        )
+
+    devices.append(
+        DeviceInfo(
+            index=-3,
+            name=f"Network rtl_tcp ({saved_rtltcp})",
+            manufacturer="Network",
+            product="rtl_tcp",
+            serial="",
+            is_simulator=False,
+            uri=f"rtltcp://{saved_rtltcp}",
+            backend="rtltcp",
+        )
+    )
+    devices.append(
+        DeviceInfo(
+            index=-1,
+            name="Demo RF Signal Generator",
+            manufacturer="SDRad",
+            product="Simulator",
+            serial="DEMO",
+            is_simulator=True,
+            uri="sim:demo",
+            backend="sim",
+        )
+    )
+    return devices
+
+
+class BaseRFSource:
+    """Common interface for live RTL-SDR hardware and the Demo RF Simulator."""
+
+    def __init__(self, sample_rate_hz: int = 1_920_000, block_samples: int = 32_768) -> None:
+        self.sample_rate_hz = int(sample_rate_hz)
+        self.block_samples = int(block_samples)
+        self.center_freq_hz: int = 99_750_000
+        self.upconverter_offset_hz: int = 0
+        self.direct_sampling: int = 0
+        self.ppm: int = 0
+        self.gain_auto: bool = True
+        self.gain_tenth_db: int = 297
+        self.bias_tee: bool = False
+        self.available_gains_tenth_db: list[int] = [0, 90, 197, 297, 386, 496]
+        self.tuner_name: str = "Simulated"
+        self.is_simulator: bool = True
+        self.min_freq_hz: int = 100_000
+        self.max_freq_hz: int = 6_000_000_000
+
+        self._lock = threading.RLock()
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+        self._callback: Optional[Callable[[np.ndarray, int, int], None]] = None
+
+    def open(self) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        self.stop_stream()
+
+    def start_stream(self, callback: Callable[[np.ndarray, int, int], None]) -> None:
+        if self._running:
+            return
+        self._callback = callback
+        self._running = True
+        self._thread = threading.Thread(target=self._reader_loop, name="sdrad-rf-reader", daemon=True)
+        self._thread.start()
+
+    def stop_stream(self) -> None:
+        self._running = False
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.0)
+        self._thread = None
+
+    def read_block(self) -> np.ndarray:
+        raise NotImplementedError
+
+    def set_center_freq(self, freq_hz: int) -> int:
+        with self._lock:
+            self.center_freq_hz = int(freq_hz)
+            return self.center_freq_hz
+
+    def set_sample_rate(self, rate_hz: int) -> int:
+        with self._lock:
+            self.sample_rate_hz = int(rate_hz)
+            return self.sample_rate_hz
+
+    def set_gain(self, auto: bool, gain_tenth_db: int = 297) -> None:
+        with self._lock:
+            self.gain_auto = bool(auto)
+            self.gain_tenth_db = int(gain_tenth_db)
+
+    def set_ppm(self, ppm: int) -> None:
+        with self._lock:
+            self.ppm = int(ppm)
+
+    def set_bias_tee(self, enabled: bool) -> None:
+        with self._lock:
+            self.bias_tee = bool(enabled)
+
+    def set_direct_sampling(self, mode: int) -> None:
+        with self._lock:
+            self.direct_sampling = int(mode)
+
+    def set_upconverter_offset(self, offset_hz: int) -> None:
+        with self._lock:
+            self.upconverter_offset_hz = int(offset_hz)
+            self.set_center_freq(self.center_freq_hz)
+
+    def _reader_loop(self) -> None:
+        while self._running:
+            try:
+                iq = self.read_block()
+                if iq is not None and len(iq) > 0 and self._callback is not None:
+                    self._callback(iq, self.center_freq_hz, self.sample_rate_hz)
+            except Exception:
+                time.sleep(0.05)
+
+
+class RtlSdrDevice(BaseRFSource):
+    """Direct `librtlsdr.so.2` hardware driver using gapless `rtlsdr_read_async` streaming.
+
+    Two daemon threads keep USB bulk URBs continuously queued with zero dropped samples:
+      1. `sdrad-usb-async`: runs `rtlsdr_read_async(..., 8, 65536)` and copies raw bytes
+         non-blocking into a bounded queue (discarding stale pre-retune URBs).
+      2. `sdrad-dsp-worker`: converts bytes -> `complex64` IQ and invokes the DSP callback.
+
+    Runtime control calls (`set_center_freq`, `set_gain`, etc.) are serialized under
+    `_ctrl_lock` outside the async callback so Endpoint 0 never stalls with `-9` errors.
+    RTL2832U DVB-T digital AGC is kept OFF (`0`) to avoid distorting analog radio signals.
+    """
+
+    NUM_URBS = 8
+
+    def __init__(
+        self,
+        device_index: int = 0,
+        sample_rate_hz: int = 1_920_000,
+        block_samples: int = 32_768,
+    ) -> None:
+        super().__init__(sample_rate_hz=sample_rate_hz, block_samples=block_samples)
+        self.device_index = int(device_index)
+        self.is_simulator = False
+        self.min_freq_hz = 100_000
+        self.max_freq_hz = 1_764_000_000
+        self._lib = _RtlSdrLib.get()
+        self._dev = ctypes.c_void_p(None)
+
+        self._ctrl_lock = threading.RLock()
+        self._hw_open: bool = False
+        self._closing: bool = False
+        self._streaming: bool = False
+        self._applied_hw_freq: int = 0
+        self._applied_sample_rate: int = int(sample_rate_hz)
+        self._settle_discards: int = 0
+
+        self._iq_queue: queue.Queue[Optional[tuple[bytes, int, int]]] = queue.Queue(maxsize=16)
+        self._single_read_wanted: bool = False
+        self._single_read_queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=2)
+        self._last_retune_ts: float = 0.0
+
+        self._usb_thread: Optional[threading.Thread] = None
+        self._dsp_thread: Optional[threading.Thread] = None
+        # Hold strong reference so ctypes callback is never garbage-collected
+        self._c_cb = _ASYNC_CB_TYPE(self._on_usb_bytes)
+
+    @property
+    def is_open(self) -> bool:
+        return self._hw_open
+
+    def _compute_actual_hw_freq(self, center_hz: int, upconv_hz: int, direct_samp: int) -> int:
+        actual = int(center_hz) + int(upconv_hz)
+        if direct_samp in (1, 2):
+            return max(100_000, min(28_800_000, actual))
+        return max(24_000_000, min(1_764_000_000, actual))
+
+    def _drain_iq_queue(self) -> None:
+        while True:
+            try:
+                self._iq_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def _normalize_sample_rate(self, rate_hz: int) -> int:
+        return 1_920_000 if int(rate_hz) >= 1_500_000 else 1_152_000
+
+    def open(self) -> None:
+        if self._lib is None:
+            raise RuntimeError("librtlsdr.so.2 is not installed on this system.")
+        with self._ctrl_lock:
+            if self._hw_open:
+                return
+            dev = ctypes.c_void_p(None)
+            rc = self._lib.rtlsdr_open(ctypes.byref(dev), self.device_index)
+            if rc != 0 or not dev.value:
+                raise RuntimeError(
+                    f"Failed to open RTL-SDR device #{self.device_index} (code {rc}). "
+                    "Check USB connection, udev permissions, or close other SDR apps."
+                )
+            self._dev = dev
+
+            tuner_id = int(self._lib.rtlsdr_get_tuner_type(self._dev))
+            self.tuner_name = _TUNER_NAMES.get(tuner_id, f"Tuner #{tuner_id}")
+
+            n_gains = int(self._lib.rtlsdr_get_tuner_gains(self._dev, None))
+            if n_gains > 0:
+                gains_arr = (ctypes.c_int * n_gains)()
+                self._lib.rtlsdr_get_tuner_gains(self._dev, gains_arr)
+                self.available_gains_tenth_db = list(gains_arr)
+
+            # Keep RTL2832U DVB-T digital AGC OFF so analog FM/AM/SSB audio stays clean
+            self._lib.rtlsdr_set_agc_mode(self._dev, 0)
+
+            target_sr = self._normalize_sample_rate(self.sample_rate_hz)
+            if self._lib.rtlsdr_set_sample_rate(self._dev, target_sr) != 0:
+                target_sr = 1_152_000
+                self._lib.rtlsdr_set_sample_rate(self._dev, target_sr)
+            self.sample_rate_hz = target_sr
+            self._applied_sample_rate = target_sr
+
+            if self.direct_sampling in (1, 2):
+                self._lib.rtlsdr_set_direct_sampling(self._dev, self.direct_sampling)
+
+            self._apply_gain_unlocked(self.gain_auto, self.gain_tenth_db)
+
+            if self.ppm != 0:
+                self._lib.rtlsdr_set_freq_correction(self._dev, self.ppm)
+
+            if self.bias_tee and hasattr(self._lib, "rtlsdr_set_bias_tee"):
+                self._lib.rtlsdr_set_bias_tee(self._dev, 1)
+
+            actual_hz = self._compute_actual_hw_freq(
+                self.center_freq_hz, self.upconverter_offset_hz, self.direct_sampling
+            )
+            self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+            self._applied_hw_freq = actual_hz
+
+            self._lib.rtlsdr_reset_buffer(self._dev)
+            self._closing = False
+            self._settle_discards = 1
+            self._drain_iq_queue()
+            self._hw_open = True
+
+            self._dsp_thread = threading.Thread(
+                target=self._dsp_worker,
+                name="sdrad-dsp-worker",
+                daemon=True,
+            )
+            self._dsp_thread.start()
+            self._start_usb_thread_unlocked()
+
+    def _start_usb_thread_unlocked(self) -> None:
+        if self._usb_thread is not None and self._usb_thread.is_alive():
+            return
+        self._usb_thread = threading.Thread(
+            target=self._usb_async_loop,
+            name="sdrad-usb-async",
+            daemon=True,
+        )
+        self._usb_thread.start()
+
+    def _stop_usb_thread_unlocked(self) -> None:
+        if self._lib is not None and self._dev and self._dev.value:
+            if self._usb_thread is not None and self._usb_thread.is_alive():
+                try:
+                    self._lib.rtlsdr_cancel_async(self._dev)
+                except Exception:
+                    pass
+        t = self._usb_thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.5)
+        self._usb_thread = None
+
+    def _usb_async_loop(self) -> None:
+        assert self._lib is not None
+        buf_bytes = self.block_samples * 2
+        try:
+            self._lib.rtlsdr_read_async(self._dev, self._c_cb, None, self.NUM_URBS, buf_bytes)
+        except Exception:
+            pass
+
+    def _on_usb_bytes(self, buf_ptr, length: int, ctx) -> None:  # noqa: ARG002
+        if self._closing or length <= 0:
+            return
+        if self._settle_discards > 0:
+            self._settle_discards -= 1
+            return
+        raw = ctypes.string_at(buf_ptr, length)
+        item = (raw, self._applied_hw_freq, self._applied_sample_rate)
+        try:
+            self._iq_queue.put_nowait(item)
+        except queue.Full:
+            try:
+                self._iq_queue.get_nowait()
+                self._iq_queue.put_nowait(item)
+            except (queue.Empty, queue.Full):
+                pass
+
+    def _dsp_worker(self) -> None:
+        while not self._closing:
+            try:
+                item = self._iq_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if item is None or self._closing:
+                break
+            raw, hw_freq_hz, sr_hz = item
+            u8 = np.frombuffer(raw, dtype=np.uint8)
+            if len(u8) < 2:
+                continue
+            f = (u8.astype(np.float32) - 127.4) * (1.0 / 128.0)
+            iq = (f[0::2] + 1j * f[1::2]).astype(np.complex64, copy=False)
+
+            if self._single_read_wanted:
+                self._single_read_wanted = False
+                try:
+                    self._single_read_queue.put_nowait(iq.copy())
+                except queue.Full:
+                    pass
+
+            if self._streaming and self._callback is not None and not self._closing:
+                try:
+                    self._callback(iq, hw_freq_hz - self.upconverter_offset_hz, sr_hz)
+                except Exception:
+                    pass
+
+    def start_stream(self, callback: Callable[[np.ndarray, int, int], None]) -> None:
+        self._callback = callback
+        self._streaming = True
+
+    def stop_stream(self) -> None:
+        self._streaming = False
+        self._callback = None
+
+    def close(self) -> None:
+        self._streaming = False
+        self._closing = True
+        self._single_read_wanted = False
+        self._callback = None
+        try:
+            self._iq_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        with self._ctrl_lock:
+            self._stop_usb_thread_unlocked()
+            dsp_t = self._dsp_thread
+            if dsp_t is not None and dsp_t.is_alive() and dsp_t is not threading.current_thread():
+                dsp_t.join(timeout=2.0)
+            self._dsp_thread = None
+            self._hw_open = False
+            if self._lib is not None and self._dev and self._dev.value:
+                try:
+                    if self.bias_tee and hasattr(self._lib, "rtlsdr_set_bias_tee"):
+                        self._lib.rtlsdr_set_bias_tee(self._dev, 0)
+                except Exception:
+                    pass
+                try:
+                    self._lib.rtlsdr_close(self._dev)
+                except Exception:
+                    pass
+                self._dev = ctypes.c_void_p(None)
+
+    def _apply_gain_unlocked(self, auto: bool, gain_tenth_db: int) -> None:
+        assert self._lib is not None
+        self.gain_auto = bool(auto)
+        if self.available_gains_tenth_db:
+            snapped = min(self.available_gains_tenth_db, key=lambda g: abs(g - int(gain_tenth_db)))
+        else:
+            snapped = int(gain_tenth_db)
+        self.gain_tenth_db = snapped
+        self._lib.rtlsdr_set_tuner_gain_mode(self._dev, 0 if self.gain_auto else 1)
+        if not self.gain_auto:
+            self._lib.rtlsdr_set_tuner_gain(self._dev, snapped)
+
+    def set_center_freq(self, freq_hz: int) -> int:
+        with self._ctrl_lock:
+            self.center_freq_hz = int(freq_hz)
+            if not self._hw_open or self._lib is None:
+                return self.center_freq_hz
+            actual_hz = self._compute_actual_hw_freq(
+                self.center_freq_hz, self.upconverter_offset_hz, self.direct_sampling
+            )
+            if actual_hz != self._applied_hw_freq:
+                # Enforce small >=25 ms spacing between USB I2C retunes so R820T PLL settles cleanly
+                elapsed = time.monotonic() - self._last_retune_ts
+                if elapsed < 0.025:
+                    time.sleep(0.025 - elapsed)
+                self._settle_discards = 2
+                self._drain_iq_queue()
+                rc = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+                if rc != 0:
+                    time.sleep(0.020)
+                    rc = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+                self._last_retune_ts = time.monotonic()
+                if rc == 0:
+                    self._applied_hw_freq = actual_hz
+            return self.center_freq_hz
+
+    def set_sample_rate(self, rate_hz: int) -> int:
+        with self._ctrl_lock:
+            target_sr = self._normalize_sample_rate(rate_hz)
+            self.sample_rate_hz = target_sr
+            if not self._hw_open or self._lib is None or target_sr == self._applied_sample_rate:
+                return self.sample_rate_hz
+            was_running = self._usb_thread is not None and self._usb_thread.is_alive()
+            if was_running:
+                self._stop_usb_thread_unlocked()
+            self._lib.rtlsdr_set_sample_rate(self._dev, target_sr)
+            self._applied_sample_rate = target_sr
+            self._lib.rtlsdr_reset_buffer(self._dev)
+            self._drain_iq_queue()
+            self._settle_discards = 2
+            if was_running and not self._closing:
+                self._start_usb_thread_unlocked()
+            return self.sample_rate_hz
+
+    def set_gain(self, auto: bool, gain_tenth_db: int = 297) -> None:
+        with self._ctrl_lock:
+            if not self._hw_open or self._lib is None:
+                self.gain_auto = bool(auto)
+                self.gain_tenth_db = int(gain_tenth_db)
+                return
+            self._apply_gain_unlocked(auto, gain_tenth_db)
+
+    def set_ppm(self, ppm: int) -> None:
+        with self._ctrl_lock:
+            ppm = max(-150, min(150, int(ppm)))
+            self.ppm = ppm
+            if self._hw_open and self._lib is not None:
+                self._lib.rtlsdr_set_freq_correction(self._dev, ppm)
+
+    def set_bias_tee(self, enabled: bool) -> None:
+        with self._ctrl_lock:
+            self.bias_tee = bool(enabled)
+            if self._hw_open and self._lib is not None and hasattr(self._lib, "rtlsdr_set_bias_tee"):
+                self._lib.rtlsdr_set_bias_tee(self._dev, 1 if self.bias_tee else 0)
+
+    def set_direct_sampling(self, mode: int) -> None:
+        with self._ctrl_lock:
+            mode = int(mode) if int(mode) in (0, 1, 2) else 0
+            self.direct_sampling = mode
+            if self._hw_open and self._lib is not None:
+                self._lib.rtlsdr_set_direct_sampling(self._dev, mode)
+                self._applied_hw_freq = 0
+                actual_hz = self._compute_actual_hw_freq(
+                    self.center_freq_hz, self.upconverter_offset_hz, self.direct_sampling
+                )
+                self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+                self._applied_hw_freq = actual_hz
+
+    def set_upconverter_offset(self, offset_hz: int) -> None:
+        with self._ctrl_lock:
+            self.upconverter_offset_hz = int(offset_hz)
+            if self._hw_open and self._lib is not None:
+                self._applied_hw_freq = 0
+                self.set_center_freq(self.center_freq_hz)
+
+    def read_block(self) -> np.ndarray:
+        if not self._hw_open:
+            return np.zeros(self.block_samples, dtype=np.complex64)
+        while not self._single_read_queue.empty():
+            try:
+                self._single_read_queue.get_nowait()
+            except queue.Empty:
+                break
+        self._single_read_wanted = True
+        try:
+            return self._single_read_queue.get(timeout=2.0)
+        except queue.Empty:
+            return np.zeros(self.block_samples, dtype=np.complex64)
+
+
+@dataclass(frozen=True)
+class _SimStation:
+    freq_hz: int
+    mode: str  # "WFM", "NFM", "AM"
+    amplitude: float
+    tone_hz: float
+    burst_on_sec: float = 0.0   # 0 = always on
+    burst_period_sec: float = 0.0
+    burst_phase_sec: float = 0.0
+
+
+class SimulatedRFSource(BaseRFSource):
+    """Realistic multi-band RF signal generator for unplugged demo mode and deterministic tests."""
+
+    DEFAULT_STATIONS: tuple[_SimStation, ...] = (
+        # FM Broadcast stations (continuous warm chord tones)
+        _SimStation(99_500_000, "WFM", 0.35, 440.0),
+        _SimStation(101_500_000, "WFM", 0.28, 523.25),
+        _SimStation(104_300_000, "WFM", 0.22, 659.25),
+        # NOAA Weather continuous broadcast
+        _SimStation(162_550_000, "NFM", 0.24, 1050.0),
+        # Marine VHF Ch 16 intermittent chatter
+        _SimStation(156_800_000, "NFM", 0.26, 880.0, burst_on_sec=3.5, burst_period_sec=7.0, burst_phase_sec=0.0),
+        _SimStation(156_450_000, "NFM", 0.18, 720.0, burst_on_sec=2.5, burst_period_sec=6.0, burst_phase_sec=3.0),
+        # Airband ATC intermittent AM chatter
+        _SimStation(123_450_000, "AM", 0.25, 950.0, burst_on_sec=3.0, burst_period_sec=6.0, burst_phase_sec=0.5),
+        _SimStation(122_800_000, "AM", 0.20, 680.0, burst_on_sec=2.5, burst_period_sec=5.5, burst_phase_sec=2.5),
+        # Walkie-Talkie FRS Ch 1 & Ch 5 chatter
+        _SimStation(462_562_500, "NFM", 0.25, 780.0, burst_on_sec=3.5, burst_period_sec=6.5, burst_phase_sec=0.0),
+        _SimStation(462_662_500, "NFM", 0.20, 620.0, burst_on_sec=2.5, burst_period_sec=5.5, burst_phase_sec=2.8),
+        # Ham 2m calling
+        _SimStation(146_520_000, "NFM", 0.24, 820.0, burst_on_sec=4.0, burst_period_sec=7.0, burst_phase_sec=0.0),
+        # Railroad AAR 42
+        _SimStation(160_740_000, "NFM", 0.20, 900.0, burst_on_sec=3.0, burst_period_sec=6.0, burst_phase_sec=1.0),
+        # CB Ch 19 AM
+        _SimStation(27_185_000, "AM", 0.25, 760.0, burst_on_sec=3.5, burst_period_sec=6.5, burst_phase_sec=0.0),
+    )
+
+    def __init__(
+        self,
+        sample_rate_hz: int = 1_920_000,
+        block_samples: int = 32_768,
+        pace_realtime: bool = True,
+        stations: Optional[tuple[_SimStation, ...]] = None,
+    ) -> None:
+        super().__init__(sample_rate_hz=sample_rate_hz, block_samples=block_samples)
+        self.tuner_name = "Demo RF Simulator"
+        self.is_simulator = True
+        self.pace_realtime = pace_realtime
+        self.stations = stations if stations is not None else self.DEFAULT_STATIONS
+        self._sample_cursor = 0
+        self._rng = np.random.default_rng(42)
+        self._t0 = time.monotonic()
+
+    def open(self) -> None:
+        self._t0 = time.monotonic()
+
+    def read_block(self) -> np.ndarray:
+        t_start = time.monotonic()
+        with self._lock:
+            fs = float(self.sample_rate_hz)
+            fc = self.center_freq_hz
+            n = self.block_samples
+            idx = self._sample_cursor + np.arange(n, dtype=np.float64)
+            self._sample_cursor += n
+
+        t = idx / fs
+        now = time.monotonic() - self._t0
+
+        # Realistic ~ -65 dBFS thermal noise floor
+        noise_sigma = 0.0018
+        iq = (
+            self._rng.normal(0.0, noise_sigma, n)
+            + 1j * self._rng.normal(0.0, noise_sigma, n)
+        ).astype(np.complex64)
+
+        half_bw = fs * 0.45
+        for st in self.stations:
+            offset = st.freq_hz - fc
+            if abs(offset) > half_bw:
+                continue
+            if st.burst_period_sec > 0.0:
+                cyc = (now + st.burst_phase_sec) % st.burst_period_sec
+                if cyc > st.burst_on_sec:
+                    continue
+
+            carrier_phase = 2.0 * math.pi * offset * t
+            if st.mode == "WFM":
+                # Dual-tone FM broadcast modulation (deviation 45 kHz)
+                fm_dev = 45_000.0
+                mod_int = (
+                    (fm_dev / (2.0 * math.pi * st.tone_hz)) * np.sin(2.0 * math.pi * st.tone_hz * t)
+                    + (fm_dev * 0.35 / (2.0 * math.pi * (st.tone_hz * 1.25)))
+                    * np.sin(2.0 * math.pi * (st.tone_hz * 1.25) * t)
+                )
+                sig = st.amplitude * np.exp(1j * (carrier_phase + 2.0 * math.pi * mod_int))
+            elif st.mode == "NFM":
+                # Narrowband FM voice-like tone (deviation 3 kHz)
+                fm_dev = 3_000.0
+                mod_int = (fm_dev / st.tone_hz) * np.sin(2.0 * math.pi * st.tone_hz * t)
+                sig = st.amplitude * np.exp(1j * (carrier_phase + mod_int))
+            else:
+                # AM carrier with 70% modulation depth
+                env = 1.0 + 0.7 * np.sin(2.0 * math.pi * st.tone_hz * t)
+                sig = st.amplitude * env * np.exp(1j * carrier_phase)
+
+            iq += sig.astype(np.complex64)
+
+        if self.pace_realtime:
+            block_dur = n / fs
+            elapsed = time.monotonic() - t_start
+            rem = block_dur - elapsed
+            if rem > 0.001:
+                time.sleep(rem)
+
+        return iq
+
+
+def create_rf_source(uri: str, sample_rate_hz: int = 1_920_000) -> BaseRFSource:
+    """Instantiate an RF source backend from a unified SDR URI.
+
+    Supported URIs:
+      - `"auto"`: first native RTL-SDR, else first SoapySDR hardware, else Demo simulator
+      - `"rtlsdr:0"`: native `librtlsdr` device index
+      - `"soapy:driver=hackrf,..."`: any SoapySDR device args
+      - `"rtltcp://host:port"`: network `rtl_tcp` server
+      - `"sim:demo"`: built-in multi-band Demo RF Signal Generator
+    """
+    u = (uri or "auto").strip()
+    if u in ("sim:demo", "demo", "sim"):
+        return SimulatedRFSource(sample_rate_hz=sample_rate_hz, pace_realtime=True)
+
+    if u == "auto":
+        hw = list_rtlsdr_devices()
+        if hw:
+            return RtlSdrDevice(device_index=hw[0].index, sample_rate_hz=sample_rate_hz)
+        from sdrad.engine.soapy_driver import SoapySdrDevice, list_soapy_devices
+
+        soapy_hw = list_soapy_devices()
+        if soapy_hw:
+            return SoapySdrDevice(soapy_args=soapy_hw[0].soapy_args, sample_rate_hz=sample_rate_hz)
+        return SimulatedRFSource(sample_rate_hz=sample_rate_hz, pace_realtime=True)
+
+    if u.startswith("rtlsdr:"):
+        try:
+            idx = int(u.split(":", 1)[1])
+        except ValueError:
+            idx = 0
+        return RtlSdrDevice(device_index=idx, sample_rate_hz=sample_rate_hz)
+
+    if u.startswith("soapy:"):
+        from sdrad.engine.soapy_driver import SoapySdrDevice
+
+        args = u.split(":", 1)[1].strip()
+        return SoapySdrDevice(soapy_args=args, sample_rate_hz=sample_rate_hz)
+
+    if u.startswith("rtltcp://") or u.startswith("rtl_tcp://"):
+        from sdrad.engine.rtltcp_driver import RtlTcpDevice
+
+        addr = u.split("://", 1)[1]
+        return RtlTcpDevice(address=addr, sample_rate_hz=sample_rate_hz)
+
+    return SimulatedRFSource(sample_rate_hz=sample_rate_hz, pace_realtime=True)

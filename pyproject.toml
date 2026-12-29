@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sdrad"
+version = "0.0.1-alpha"
+description = "Effortless normal-radio SDR receiver and chatter scanner for Nooelec RTL-SDR hardware"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "PyQt6>=6.4",
+]
+
+[project.scripts]
+sdrad = "sdrad.main:main"
+
+[tool.setuptools.packages.find]
+include = ["sdrad*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
