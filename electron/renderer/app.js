@@ -786,8 +786,7 @@
     img.onerror = () => {
       entry.status = "err";
     };
-    const sub = ["a", "b", "c"][(wx + ty) % 3];
-    img.src = `https://${sub}.basemaps.cartocdn.com/dark_all/${z}/${wx}/${ty}.png`;
+    img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${z}/${ty}/${wx}`;
     return entry;
   }
 
@@ -867,7 +866,7 @@
     ctx.fillStyle = "#0a1017";
     ctx.fillRect(0, 0, w, h);
 
-    // Online dark map tiles (CartoDB Dark Matter) with seamless offline graticule fallback
+    // Online dark map tiles (Esri World Dark Gray Base) with seamless offline graticule fallback
     const minTx = Math.floor(originX / 256);
     const maxTx = Math.floor((originX + w) / 256);
     const minTy = Math.floor(originY / 256);

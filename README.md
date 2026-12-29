@@ -20,7 +20,25 @@
 
 ## Interface Preview
 
-**Live FM Stereo + Real Over-the-Air RDS Decoding** (`KWAV-FM 96.9 MHz`, `S9+10`, `SNR +30.5 dB`, `Adult Hits • Christmas KWAV` decoded live on a Nooelec/RTL-SDR `R820T`):
+**1090 MHz ADS-B Dark Aviation Map & Live Air Traffic (Electron App)** — interactive pan/zoom Esri World Dark Gray Base map (with offline graticule fallback), Home QTH range rings, rotated category icons, altitude trails, offline N-number/airline/squawk enrichment, 1-click Airband AM crossover, CSV/GeoJSON export, & SBS-1 (`:30003`) feed:
+
+<p align="center">
+  <img src="assets/screenshot-adsb-map.png" width="100%" alt="SDRad 1090 MHz ADS-B Dark Aviation Map showing Esri Dark Gray coastlines, Home QTH range rings, aircraft icons, live aircraft table, and telemetry card" />
+</p>
+
+**1090 MHz ADS-B PPI Radar Scope (Electron App)** — classic polar radar scope with configurable NM range, auto-boosted `44.5 dB` 1090 MHz gain, and instant switching back to Radio mode:
+
+<p align="center">
+  <img src="assets/screenshot-adsb.png" width="100%" alt="SDRad 1090 MHz ADS-B PPI Radar Scope with 50 NM range rings, aircraft trails, airline metadata, and emergency squawk monitoring" />
+</p>
+
+**Cross-Platform Electron Radio App** (`99.500 MHz` FM Stereo, `S9`, `SNR +55.1 dB`, Adaptive Auto-Squelch, `Radio | ✈ ADS-B 1090` switcher, `48 kHz` Stereo WebAudio `AudioWorklet`, & Chatter Scanner):
+
+<p align="center">
+  <img src="assets/screenshot-electron-radio.png" width="100%" alt="SDRad Electron tabletop radio UI showing 99.500 MHz FM Stereo signal peak, glowing waterfall, S-meter, Auto-Squelch, and Chatter Scanner" />
+</p>
+
+**Live FM Stereo + Real Over-the-Air RDS Decoding (PyQt6 Native App)** (`KWAV-FM 96.9 MHz`, `S9+10`, `SNR +30.5 dB`, `Adult Hits • Christmas KWAV` decoded live on a Nooelec/RTL-SDR `R820T`):
 
 <p align="center">
   <img src="assets/screenshot-main.png" width="100%" alt="SDRad live RTL-SDR reception showing FM Stereo, RDS station name and RadioText, S-meter, AF output bar, FFT spectrum, and waterfall" />
@@ -51,6 +69,19 @@
 | **Digital Modes** | Virtual audio cables + CLI tools | Built-in **1090 MHz ADS-B Aviation Radar & Dark Map** (Local CPR, Home QTH, Polar Coverage, Squawk Alerts, CSV/GeoJSON/SBS-1 `:30003`, 1-Click Airband AM Crossover), **CTCSS**, **APRS/ISS**, **NOAA SAME**, & **137 MHz APT** |
 | **Frequency Lists** | Manual entry | One-click **CHIRP `.csv` & `.json` Import/Export** + sample packs |
 | **Multi-SDR Switching** | Restart or re-bind streams | Live top-bar dropdown across **RTL-SDR**, **SoapySDR**, **`rtl_tcp`**, & **Demo** |
+
+---
+
+## 1090 MHz ADS-B Aircraft Radar
+
+Turn the exact same SDR dongle into a live Mode-S (`DF4`/`DF5`/`DF11`/`DF17`/`DF18`/`DF20`/`DF21`) aircraft radar in one click — no `dump1090` install, no second radio, and zero external JavaScript map libraries:
+
+- **1-Click `Radio | ✈ ADS-B 1090` Switching**: Automatically pauses streaming, clears any active HF override (`Direct Sampling` / `Upconverter`), switches to `1090.0 MHz @ 2.0 MSps` (exact `0.5 µs` Mode-S chip rate), and boosts RF gain to **`44.5 dB`** (persisted). Clicking **Radio** cleanly restores your exact previous station, sample rate, and Radio gain.
+- **Home QTH & Single-Frame Local CPR**: Enter your receiver `Lat / Lon` once to lock aircraft positions from a **single CPR frame** (~2× faster on indoor antennas), compute exact **Distance (NM)** & **Bearing**, and plot a 36-sector **Antenna Polar Coverage** polygon (`polar_max_nm`).
+- **Dark Map & PPI Radar Toggle**: Switch smoothly between a classic polar **PPI Radar Scope** and an interactive pan/zoom **Dark Aviation Map** (keyless **Esri World Dark Gray Base** tiles with seamless offline lat/lon graticule fallback), altitude-colored trails, rotated category icons (**Heavy/Large Jet**, **Light Prop**, **Rotorcraft**, **Military/UAV**), and click-to-follow lock.
+- **100% Offline Aircraft Enrichment & Emergency Squawks**: Deterministic US `N-number` decoding from 24-bit ICAO hex, country/flag lookup, 3-letter airline lookup, emitter categories, and a flashing **Emergency Alert Banner** for squawk **`7700`** (Emergency), **`7600`** (Lost Comms), and **`7500`** (Hijack).
+- **1-Click Airband AM Crossover**: Jump straight from tracking a flight overhead to listening on AM voice with **`121.5 Guard`**, **`122.8 UNICOM`**, or **`123.45 Air`** in a single hardware retune.
+- **Export & External Feeds**: Download live traffic as **CSV** or **GeoJSON**, or toggle the built-in local **SBS-1 BaseStation (`TCP 30003`)** broadcaster for external radar tools.
 
 ---
 
