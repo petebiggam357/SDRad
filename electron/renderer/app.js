@@ -1056,6 +1056,10 @@
     // App Mode Switcher: Radio vs ADS-B 1090 MHz Radar
     document.getElementById("appModeRadioBtn").addEventListener("click", async () => {
       await apiCmd("set_app_mode", { mode: "radio" });
+      if (state.audioEngine) {
+        state.audioEngine.flush();
+        state.audioEngine.start();
+      }
       showToast("Radio Mode active");
     });
     document.getElementById("appModeAdsbBtn").addEventListener("click", async () => {

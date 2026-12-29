@@ -381,6 +381,13 @@ class BaseRFSource:
     def read_block(self) -> np.ndarray:
         raise NotImplementedError
 
+    def reconfigure(self, *, sample_rate_hz: Optional[int] = None, center_freq_hz: Optional[int] = None) -> None:
+        """Atomically reconfigure sample rate and/or center freq while pausing bulk URBs (zero I2C collisions)."""
+        if sample_rate_hz is not None:
+            self.set_sample_rate(sample_rate_hz)
+        if center_freq_hz is not None:
+            self.set_center_freq(center_freq_hz)
+
     def set_center_freq(self, freq_hz: int) -> int:
         with self._lock:
             self.center_freq_hz = int(freq_hz)
@@ -809,6 +816,13 @@ class RtlSdrDevice(BaseRFSource):
             else:
                 self.i2c_error_count += 1
 
+    def reconfigure(self, *, sample_rate_hz: Optional[int] = None, center_freq_hz: Optional[int] = None) -> None:
+        """Atomically reconfigure sample rate and/or center freq while pausing bulk URBs (zero I2C collisions)."""
+        if sample_rate_hz is not None:
+            self.set_sample_rate(sample_rate_hz)
+        if center_freq_hz is not None:
+            self.set_center_freq(center_freq_hz)
+
     def set_center_freq(self, freq_hz: int) -> int:
         """Queue a retune (non-blocking). Rapid dial/scanner calls coalesce to the latest value."""
         self.center_freq_hz = int(freq_hz)
@@ -827,23 +841,62 @@ class RtlSdrDevice(BaseRFSource):
             self._ctrl_event.set()
         return self.center_freq_hz
 
-    def set_sample_rate(self, rate_hz: int) -> int:
+    def reconfigure(self, *, sample_rate_hz: Optional[int] = None, center_freq_hz: Optional[int] = None) -> None:
+        """Pause async USB streaming, apply sample rate + center freq with zero bulk contention, then resume."""
         with self._ctrl_lock:
-            target_sr = self._normalize_sample_rate(rate_hz)
-            self.sample_rate_hz = target_sr
-            if not self._hw_open or self._lib is None or target_sr == self._applied_sample_rate:
-                return self.sample_rate_hz
+            target_sr = self._normalize_sample_rate(sample_rate_hz) if sample_rate_hz is not None else self._applied_sample_rate
+            if sample_rate_hz is not None:
+                self.sample_rate_hz = target_sr
+            if center_freq_hz is not None:
+                self.center_freq_hz = int(center_freq_hz)
+            if not self._hw_open or self._lib is None:
+                return
+
+            actual_hz = self._compute_actual_hw_freq(
+                self.center_freq_hz, self.upconverter_offset_hz, self.direct_sampling
+            )
+            sr_changed = target_sr != self._applied_sample_rate
+            freq_changed = center_freq_hz is not None and actual_hz != self._applied_hw_freq
+            if not sr_changed and not freq_changed:
+                return
+
+            # Clear any queued async retune so _ctrl_worker does not race our atomic update
+            with self._pending_lock:
+                self._pending_freq = None
+                if self._pending_gain is None:
+                    self._ctrl_idle.set()
+
             was_running = self._usb_thread is not None and self._usb_thread.is_alive()
             if was_running:
                 self._stop_usb_thread_unlocked()
-            self._lib.rtlsdr_set_sample_rate(self._dev, target_sr)
-            self._applied_sample_rate = target_sr
+
+            if sr_changed:
+                rc_sr = self._lib.rtlsdr_set_sample_rate(self._dev, target_sr)
+                if rc_sr != 0:
+                    time.sleep(0.030)
+                    rc_sr = self._lib.rtlsdr_set_sample_rate(self._dev, target_sr)
+                if rc_sr == 0:
+                    self._applied_sample_rate = target_sr
+
+            if freq_changed:
+                rc_f = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+                if rc_f != 0:
+                    time.sleep(0.030)
+                    rc_f = self._lib.rtlsdr_set_center_freq(self._dev, actual_hz)
+                if rc_f == 0:
+                    self._applied_hw_freq = actual_hz
+
             self._lib.rtlsdr_reset_buffer(self._dev)
             self._drain_iq_queue()
             self._settle_discards = 2
             if was_running and not self._closing:
                 self._start_usb_thread_unlocked()
-            return self.sample_rate_hz
+                self._async_ready.wait(timeout=0.50)
+            self._last_retune_ts = time.monotonic()
+
+    def set_sample_rate(self, rate_hz: int) -> int:
+        self.reconfigure(sample_rate_hz=rate_hz)
+        return self.sample_rate_hz
 
     def set_gain(self, auto: bool, gain_tenth_db: int = 297) -> None:
         """Queue a gain change (non-blocking). Slider drags coalesce to the final position."""

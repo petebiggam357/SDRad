@@ -461,7 +461,7 @@ class DspPipeline:
             spec = np.fft.fftshift(np.fft.fft(seg * self._fft_window))
             pwr = (np.abs(spec).astype(np.float64) ** 2) / max(self._fft_win_pow, 1.0)
         else:
-            max_segs = 4
+            max_segs = 2
             avail = total // n
             n_segs = min(max_segs, max(1, avail))
             stride = (total - n) // max(1, n_segs - 1) if n_segs > 1 else n

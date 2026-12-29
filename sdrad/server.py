@@ -544,7 +544,7 @@ class _SdradRequestHandler(BaseHTTPRequestHandler):
                     frame = json.dumps(_serialize_snapshot(ctrl, include_spectrum=True), separators=(",", ":"))
                     self.wfile.write(f"data: {frame}\n\n".encode("utf-8"))
                     self.wfile.flush()
-                    time.sleep(0.045)
+                    time.sleep(0.065)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
             return

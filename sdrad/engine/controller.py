@@ -133,7 +133,7 @@ class RadioController:
         self.device_label: str = "Not Connected"
         self.dsp = DspPipeline(
             sample_rate_hz=self.settings.sample_rate_hz,
-            fft_size=4096,
+            fft_size=2048,
             deemphasis_us=self.settings.deemphasis_us,
         )
         self.dsp.configure(
@@ -154,6 +154,7 @@ class RadioController:
         self.timeshift = TimeshiftBuffer(sample_rate=AUDIO_SAMPLE_RATE, max_seconds=30.0)
         self.adsb = AdsbDecoder(expiry_sec=90.0)
         self.app_mode: str = "radio"  # "radio" or "adsb"
+        self._switching_mode: bool = False
         self._saved_radio_state: Optional[tuple[int, DemodMode, str, int]] = None
         self.decoded_messages: list[DecodedMessage] = []
         self.scanner = ChatterScanner(
@@ -627,30 +628,41 @@ class RadioController:
         with self._lock:
             if target == self.app_mode:
                 return self.app_mode
-            if target == "adsb":
-                if self.scanner.is_active:
-                    self.scanner.stop()
-                self._saved_radio_state = (self.freq_hz, self.mode, self.band_id, self.settings.sample_rate_hz)
-                self.app_mode = "adsb"
-                self.audio.flush()
-                self._flush_audio_listeners()
-                if self.source is not None:
-                    self.source.set_sample_rate(ADSB_SAMPLE_RATE_HZ)
-                    self.source.set_center_freq(ADSB_FREQ_HZ)
-                self._log.info("Switched to ADS-B 1090 MHz Aircraft Radar mode (2.0 MSps)")
-            else:
-                self.app_mode = "radio"
-                saved = self._saved_radio_state
-                self._saved_radio_state = None
-                sr = saved[3] if saved else self.settings.sample_rate_hz
-                if self.source is not None:
-                    self.source.set_sample_rate(sr)
-                self.dsp.configure(sample_rate_hz=sr)
-                if saved is not None:
-                    self.tune(saved[0], mode=saved[1], band_id=saved[2], stop_scanner=True)
+            self._switching_mode = True
+            try:
+                if target == "adsb":
+                    if self.scanner.is_active:
+                        self.scanner.stop()
+                    self._saved_radio_state = (self.freq_hz, self.mode, self.band_id, self.settings.sample_rate_hz)
+                    self.audio.flush()
+                    self._flush_audio_listeners()
+                    if self.source is not None:
+                        self.source.reconfigure(sample_rate_hz=ADSB_SAMPLE_RATE_HZ, center_freq_hz=ADSB_FREQ_HZ)
+                    self.app_mode = "adsb"
+                    self._log.info("Switched to ADS-B 1090 MHz Aircraft Radar mode (2.0 MSps)")
                 else:
-                    self._tune_internal(self.freq_hz, force_hw_retune=True)
-                self._log.info("Switched back to Radio mode (%.3f MHz %s)", self.freq_hz / 1e6, self.mode.value)
+                    saved = self._saved_radio_state
+                    self._saved_radio_state = None
+                    sr = saved[3] if saved else self.settings.sample_rate_hz
+                    target_freq = saved[0] if saved else self.freq_hz
+                    target_mode = saved[1] if saved else self.mode
+                    target_band = saved[2] if saved else self.band_id
+                    target_lo = self._compute_lo_for_target(target_freq, sr)
+
+                    self.freq_hz = target_freq
+                    self.mode = target_mode
+                    self.band_id = target_band
+                    self.bandwidth_hz = DEFAULT_BANDWIDTH_HZ[target_mode]
+                    self.dsp.configure(sample_rate_hz=sr, mode=target_mode, bandwidth_hz=self.bandwidth_hz)
+                    self.dsp.notify_retune()
+                    self.audio.flush()
+                    self._flush_audio_listeners()
+                    if self.source is not None:
+                        self.source.reconfigure(sample_rate_hz=sr, center_freq_hz=target_lo)
+                    self.app_mode = "radio"
+                    self._log.info("Switched back to Radio mode (%.3f MHz %s, %d Hz)", self.freq_hz / 1e6, self.mode.value, sr)
+            finally:
+                self._switching_mode = False
             return self.app_mode
 
     def clear_adsb(self) -> None:
@@ -857,6 +869,8 @@ class RadioController:
                     pass
 
     def _on_iq_block(self, iq: np.ndarray, hw_center_hz: int, sample_rate_hz: int) -> None:
+        if self._switching_mode:
+            return
         if self.app_mode == "adsb":
             self.adsb.process_iq(iq)
             return

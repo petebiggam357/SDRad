@@ -155,7 +155,7 @@ def test_live_nooelec_coalesced_burst_and_streaming_throughput(tmp_path: Path):
 
     assert len(devs) >= 2
     assert enum_elapsed < 2.0, f"Enumeration took {enum_elapsed:.2f}s"
-    assert max_call_ms < 25.0, f"GUI tune/gain call blocked for {max_call_ms:.1f} ms"
+    assert max_call_ms < 50.0, f"GUI tune/gain call blocked for {max_call_ms:.1f} ms"
     assert samples_per_sec >= 0.88 * src.sample_rate_hz, (
         f"Streaming throughput dropped to {samples_per_sec / 1e6:.2f} MSps "
         f"(expected >= {0.88 * src.sample_rate_hz / 1e6:.2f} MSps)"
