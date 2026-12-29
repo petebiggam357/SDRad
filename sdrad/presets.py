@@ -76,6 +76,10 @@ class RadioSettings:
     stereo_fm: bool = True
     noise_reduction: bool = False
     ctcss_squelch_hz: float = 0.0
+    home_lat: Optional[float] = None
+    home_lon: Optional[float] = None
+    adsb_gain_tenth_db: int = 445
+    adsb_sbs_enabled: bool = False
     presets: list[Preset] = field(default_factory=default_starter_presets)
     lockout_freqs_hz: list[int] = field(default_factory=list)
 
@@ -125,8 +129,26 @@ class UserConfigStore:
         raw_sr = int(raw.get("sample_rate_hz", 1_440_000))
         norm_sr = max(240_000, min(6_000_000, raw_sr))
 
+        raw_home_lat = raw.get("home_lat")
+        raw_home_lon = raw.get("home_lon")
+        try:
+            home_lat = float(raw_home_lat) if raw_home_lat is not None else None
+            home_lon = float(raw_home_lon) if raw_home_lon is not None else None
+        except (TypeError, ValueError):
+            home_lat = None
+            home_lon = None
+        if home_lat is not None and not (-90.0 <= home_lat <= 90.0):
+            home_lat = None
+        if home_lon is not None and not (-180.0 <= home_lon <= 180.0):
+            home_lon = None
+        if home_lat is None or home_lon is None:
+            home_lat = None
+            home_lon = None
+
+        adsb_gain = max(0, min(496, int(raw.get("adsb_gain_tenth_db", 445))))
+
         return RadioSettings(
-            freq_hz=int(raw.get("freq_hz", 99_500_000)),
+            freq_hz=int(raw.get("freq_hz", 88_100_000)),
             band_id=str(raw.get("band_id", "fm")),
             region_id=str(raw.get("region_id", "americas")),
             sdr_uri=str(raw.get("sdr_uri", "auto")),
@@ -152,6 +174,10 @@ class UserConfigStore:
             stereo_fm=bool(raw.get("stereo_fm", True)),
             noise_reduction=bool(raw.get("noise_reduction", False)),
             ctcss_squelch_hz=float(raw.get("ctcss_squelch_hz", 0.0)),
+            home_lat=home_lat,
+            home_lon=home_lon,
+            adsb_gain_tenth_db=adsb_gain,
+            adsb_sbs_enabled=bool(raw.get("adsb_sbs_enabled", False)),
             presets=presets,
             lockout_freqs_hz=lockouts,
         )

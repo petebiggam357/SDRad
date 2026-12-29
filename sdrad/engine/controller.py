@@ -24,7 +24,7 @@ from sdrad.bands import (
     parse_quick_tune,
 )
 from sdrad.chirp_io import export_presets_chirp_csv, export_presets_json, import_presets_file
-from sdrad.engine.adsb import ADSB_FREQ_HZ, ADSB_SAMPLE_RATE_HZ, AdsbDecoder
+from sdrad.engine.adsb import ADSB_FREQ_HZ, ADSB_SAMPLE_RATE_HZ, AdsbDecoder, AdsbSbsServer
 from sdrad.engine.audio import AudioSink
 from sdrad.engine.decoders import DecodedMessage
 from sdrad.engine.dsp import AUDIO_SAMPLE_RATE, DspPipeline, DspTelemetry
@@ -153,9 +153,13 @@ class RadioController:
         self.recorder = WavRecorder(sample_rate=AUDIO_SAMPLE_RATE)
         self.timeshift = TimeshiftBuffer(sample_rate=AUDIO_SAMPLE_RATE, max_seconds=30.0)
         self.adsb = AdsbDecoder(expiry_sec=90.0)
+        if self.settings.home_lat is not None and self.settings.home_lon is not None:
+            self.adsb.set_home_location(self.settings.home_lat, self.settings.home_lon)
+        self.adsb_sbs: Optional[AdsbSbsServer] = None
         self.app_mode: str = "radio"  # "radio" or "adsb"
         self._switching_mode: bool = False
         self._saved_radio_state: Optional[tuple[int, DemodMode, str, int]] = None
+        self._saved_radio_gain: Optional[tuple[bool, int]] = None
         self.decoded_messages: list[DecodedMessage] = []
         self.scanner = ChatterScanner(
             threshold_db=max(2.0, self.settings.squelch_snr_db),
@@ -266,6 +270,8 @@ class RadioController:
             self._tune_internal(self.freq_hz, force_hw_retune=True)
             assert self.source is not None
             self.source.start_stream(self._on_iq_block)
+            if self.settings.adsb_sbs_enabled:
+                self.set_sbs_enabled(True)
             self._started = True
 
     def stop(self) -> None:
@@ -274,6 +280,10 @@ class RadioController:
                 return
             self._started = False
             self.save_settings()
+            if self.adsb_sbs is not None:
+                self.adsb.set_sbs_server(None)
+                self.adsb_sbs.stop()
+                self.adsb_sbs = None
             if self.recorder.is_recording:
                 self.recorder.stop()
             if self.source is not None:
@@ -634,6 +644,7 @@ class RadioController:
                     if self.scanner.is_active:
                         self.scanner.stop()
                     self._saved_radio_state = (self.freq_hz, self.mode, self.band_id, self.settings.sample_rate_hz)
+                    self._saved_radio_gain = (self.settings.gain_auto, self.settings.gain_tenth_db)
                     self.audio.flush()
                     self._flush_audio_listeners()
                     if self.source is not None:
@@ -642,21 +653,31 @@ class RadioController:
                         if self.source.upconverter_offset_hz != 0:
                             self.source.set_upconverter_offset(0)
                         self.source.reconfigure(sample_rate_hz=ADSB_SAMPLE_RATE_HZ, center_freq_hz=ADSB_FREQ_HZ)
+                        self.source.set_gain(False, self.settings.adsb_gain_tenth_db)
                     self.app_mode = "adsb"
-                    self._log.info("Switched to ADS-B 1090 MHz Aircraft Radar mode (2.0 MSps)")
+                    self._log.info(
+                        "Switched to ADS-B 1090 MHz Aircraft Radar mode (2.0 MSps, gain=%.1fdB)",
+                        self.settings.adsb_gain_tenth_db / 10.0,
+                    )
                 else:
                     saved = self._saved_radio_state
                     self._saved_radio_state = None
+                    saved_gain = self._saved_radio_gain
+                    self._saved_radio_gain = None
                     sr = saved[3] if saved else self.settings.sample_rate_hz
                     target_freq = saved[0] if saved else self.freq_hz
                     target_mode = saved[1] if saved else self.mode
                     target_band = saved[2] if saved else self.band_id
+                    restore_gain_auto = saved_gain[0] if saved_gain is not None else self.settings.gain_auto
+                    restore_gain_tenth_db = saved_gain[1] if saved_gain is not None else self.settings.gain_tenth_db
                     target_lo = self._compute_lo_for_target(target_freq, sr)
 
                     self.freq_hz = target_freq
                     self.mode = target_mode
                     self.band_id = target_band
                     self.bandwidth_hz = DEFAULT_BANDWIDTH_HZ[target_mode]
+                    self.settings.gain_auto = restore_gain_auto
+                    self.settings.gain_tenth_db = restore_gain_tenth_db
                     self.dsp.configure(sample_rate_hz=sr, mode=target_mode, bandwidth_hz=self.bandwidth_hz)
                     self.dsp.notify_retune()
                     self.audio.flush()
@@ -667,6 +688,7 @@ class RadioController:
                         if self.settings.upconverter_offset_hz != 0:
                             self.source.set_upconverter_offset(self.settings.upconverter_offset_hz)
                         self.source.reconfigure(sample_rate_hz=sr, center_freq_hz=target_lo)
+                        self.source.set_gain(restore_gain_auto, restore_gain_tenth_db)
                     self.app_mode = "radio"
                     self._log.info("Switched back to Radio mode (%.3f MHz %s, %d Hz)", self.freq_hz / 1e6, self.mode.value, sr)
             finally:
@@ -675,6 +697,91 @@ class RadioController:
 
     def clear_adsb(self) -> None:
         self.adsb.clear()
+
+    def set_home_location(self, lat: Optional[float], lon: Optional[float]) -> None:
+        """Persist Home QTH coordinates and configure Local CPR / distance / polar coverage."""
+        with self._lock:
+            if lat is None or lon is None:
+                self.settings.home_lat = None
+                self.settings.home_lon = None
+                self.adsb.set_home_location(None, None)
+            else:
+                lat_f = max(-90.0, min(90.0, float(lat)))
+                lon_f = max(-180.0, min(180.0, float(lon)))
+                self.settings.home_lat = lat_f
+                self.settings.home_lon = lon_f
+                self.adsb.set_home_location(lat_f, lon_f)
+            self.save_settings()
+
+    def set_adsb_gain(self, gain_tenth_db: int) -> None:
+        """Persist 1090 MHz ADS-B manual RF gain and apply immediately if in ADS-B mode."""
+        with self._lock:
+            g = max(0, min(496, int(gain_tenth_db)))
+            self.settings.adsb_gain_tenth_db = g
+            if self.app_mode == "adsb" and self.source is not None:
+                self.source.set_gain(False, g)
+            self.save_settings()
+
+    def export_adsb(self, fmt: str = "csv") -> str:
+        """Export currently tracked ADS-B aircraft as CSV or GeoJSON."""
+        if str(fmt).strip().lower() == "geojson":
+            return self.adsb.export_geojson()
+        return self.adsb.export_csv()
+
+    def set_sbs_enabled(self, enabled: bool) -> bool:
+        """Start or stop the optional localhost TCP 30003 SBS-1 BaseStation output server."""
+        with self._lock:
+            want = bool(enabled)
+            if want:
+                if self.adsb_sbs is not None and self.adsb_sbs.is_running:
+                    self.settings.adsb_sbs_enabled = True
+                    self.save_settings()
+                    return True
+                srv = AdsbSbsServer(host="127.0.0.1", port=30003)
+                try:
+                    srv.start()
+                    self.adsb_sbs = srv
+                    self.adsb.set_sbs_server(srv)
+                    self.settings.adsb_sbs_enabled = True
+                    self.save_settings()
+                    self._log.info("Started ADS-B SBS-1 BaseStation server on 127.0.0.1:%d", srv.port)
+                    return True
+                except OSError as exc:
+                    self._log.warning("Failed to start ADS-B SBS-1 server: %s", exc)
+                    self.adsb.set_sbs_server(None)
+                    self.adsb_sbs = None
+                    self.settings.adsb_sbs_enabled = False
+                    self.save_settings()
+                    return False
+            else:
+                self.adsb.set_sbs_server(None)
+                if self.adsb_sbs is not None:
+                    self.adsb_sbs.stop()
+                    self.adsb_sbs = None
+                self.settings.adsb_sbs_enabled = False
+                self.save_settings()
+                return False
+
+    def tune_airband_quick(self, freq_hz: int) -> None:
+        """Switch cleanly from ADS-B to Radio mode and tune AM airband on freq_hz in a single retune."""
+        with self._lock:
+            min_f, max_f = self._freq_bounds()
+            target_freq = max(min_f, min(max_f, int(freq_hz)))
+            if self.app_mode != "radio":
+                sr = self._saved_radio_state[3] if self._saved_radio_state else self.settings.sample_rate_hz
+                self._saved_radio_state = (target_freq, DemodMode.AM, "air", sr)
+                self.settings.freq_hz = target_freq
+                self.settings.band_id = "air"
+                self.settings.mode = DemodMode.AM.value
+                self.set_app_mode("radio")
+            else:
+                self.tune(
+                    target_freq,
+                    mode=DemodMode.AM,
+                    bandwidth_hz=DEFAULT_BANDWIDTH_HZ[DemodMode.AM],
+                    band_id="air",
+                    stop_scanner=True,
+                )
 
     def clear_decoded_messages(self) -> None:
         with self._lock:

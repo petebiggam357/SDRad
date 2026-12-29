@@ -138,9 +138,14 @@ def _serialize_snapshot(controller: RadioController, include_spectrum: bool = Tr
         }
 
     s = controller.settings
+    sbs_running = bool(controller.adsb_sbs is not None and controller.adsb_sbs.is_running)
     return {
         "app_mode": controller.app_mode,
         "adsb": controller.adsb.snapshot() if controller.app_mode == "adsb" else None,
+        "home_lat": s.home_lat,
+        "home_lon": s.home_lon,
+        "adsb_gain_tenth_db": s.adsb_gain_tenth_db,
+        "adsb_sbs_enabled": sbs_running,
         "freq_hz": snap.freq_hz,
         "freq_mhz": format_freq_mhz(snap.freq_hz),
         "hw_center_hz": snap.hw_center_hz,
@@ -439,6 +444,45 @@ def _handle_command(controller: RadioController, payload: dict[str, Any]) -> dic
         controller.clear_adsb()
         return {"ok": True}
 
+    if cmd == "set_home_location":
+        lat_raw = payload.get("lat")
+        lon_raw = payload.get("lon")
+        lat = float(lat_raw) if lat_raw is not None and lat_raw != "" else None
+        lon = float(lon_raw) if lon_raw is not None and lon_raw != "" else None
+        controller.set_home_location(lat, lon)
+        return {
+            "ok": True,
+            "home_lat": controller.settings.home_lat,
+            "home_lon": controller.settings.home_lon,
+        }
+
+    if cmd == "set_adsb_gain":
+        controller.set_adsb_gain(int(payload.get("gain_tenth_db", controller.settings.adsb_gain_tenth_db)))
+        return {"ok": True, "adsb_gain_tenth_db": controller.settings.adsb_gain_tenth_db}
+
+    if cmd == "export_adsb":
+        fmt = str(payload.get("format", "csv")).strip().lower()
+        if fmt not in ("csv", "geojson"):
+            fmt = "csv"
+        content = controller.export_adsb(fmt)
+        ext = "geojson" if fmt == "geojson" else "csv"
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        return {"ok": True, "filename": f"sdrad_adsb_{stamp}.{ext}", "content": content}
+
+    if cmd == "set_sbs_enabled":
+        enabled = controller.set_sbs_enabled(bool(payload.get("enabled", False)))
+        port = controller.adsb_sbs.port if controller.adsb_sbs is not None else 30003
+        return {"ok": True, "enabled": enabled, "port": port}
+
+    if cmd == "tune_airband_quick":
+        controller.tune_airband_quick(int(payload["freq_hz"]))
+        return {
+            "ok": True,
+            "app_mode": controller.app_mode,
+            "freq_hz": controller.freq_hz,
+            "mode": controller.mode.value,
+        }
+
     if cmd == "clear_decoded":
         controller.clear_decoded_messages()
         return {"ok": True}
@@ -494,8 +538,13 @@ class _SdradRequestHandler(BaseHTTPRequestHandler):
         ctrl = srv.controller
 
         if path == "/api/bootstrap":
+            sbs_running = bool(ctrl.adsb_sbs is not None and ctrl.adsb_sbs.is_running)
             payload = {
                 "version": __version__,
+                "home_lat": ctrl.settings.home_lat,
+                "home_lon": ctrl.settings.home_lon,
+                "adsb_gain_tenth_db": ctrl.settings.adsb_gain_tenth_db,
+                "adsb_sbs_enabled": sbs_running,
                 "regions": [{"id": r.id, "label": r.name, "deemphasis_us": r.deemphasis_us} for r in REGIONS],
                 "bands": _serialize_bands(ctrl.region_id),
                 "world_presets": [

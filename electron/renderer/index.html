@@ -299,55 +299,102 @@
       </div>
     </section>
 
-    <!-- 6. ADS-B 1090 MHz Aircraft Radar View (shown when app_mode === 'adsb') -->
+    <!-- 6. ADS-B 1090 MHz Aircraft Radar & Map View (shown when app_mode === 'adsb') -->
     <section id="adsbSection" class="adsb-view hidden">
-      <div class="adsb-radar-card">
-        <div class="deck-hdr">
-          <h2>1090 MHz ADS-B Air Traffic Radar</h2>
-          <div class="adsb-radar-controls">
-            <label class="subtle">Range
-              <select id="adsbRangeSelect">
-                <option value="25">25 NM</option>
-                <option value="50">50 NM</option>
-                <option value="100" selected>100 NM</option>
-                <option value="200">200 NM</option>
-              </select>
-            </label>
-            <label class="subtle">1090 Gain
-              <input id="adsbGainSlider" type="range" min="0" max="496" value="445" style="width:92px;vertical-align:middle" />
-              <span id="adsbGainVal" class="mono subtle">44.5 dB</span>
-            </label>
-            <button id="adsbClearBtn" class="btn btn-xs">Clear</button>
+      <!-- Emergency Squawk Alert Banner (7700 / 7600 / 7500) -->
+      <div id="adsbEmergencyBanner" class="adsb-emg-banner hidden" role="alert">
+        <span id="adsbEmergencyText" class="mono">EMERGENCY SQUAWK DETECTED</span>
+        <button id="adsbEmergencyFocusBtn" class="btn btn-xs btn-emg">Track Aircraft</button>
+      </div>
+
+      <!-- ADS-B Top Controls: View Mode, Home QTH, Airband Crossover -->
+      <div class="adsb-toolbar">
+        <div class="mode-switch" role="group" aria-label="ADS-B Display Mode">
+          <button id="adsbModePpiBtn" class="btn btn-xs active" title="Classic Polar PPI Aviation Radar Scope">PPI Radar</button>
+          <button id="adsbModeMapBtn" class="btn btn-xs" title="Interactive Dark Aviation Map (Pan &amp; Zoom)">Dark Map</button>
+        </div>
+
+        <div class="adsb-qth-group">
+          <button id="adsbQthToggleBtn" class="btn btn-xs" title="Set receiver Home QTH for Local CPR, Distance, Bearing &amp; Polar Coverage">Home QTH</button>
+          <div id="adsbQthForm" class="adsb-qth-inline hidden">
+            <input id="adsbQthLat" type="number" step="0.0001" min="-90" max="90" placeholder="Lat (e.g. 37.7749)" class="qth-input mono" aria-label="Home Latitude" />
+            <input id="adsbQthLon" type="number" step="0.0001" min="-180" max="180" placeholder="Lon (e.g. -122.4194)" class="qth-input mono" aria-label="Home Longitude" />
+            <button id="adsbQthSaveBtn" class="btn btn-xs btn-primary">Save</button>
+            <button id="adsbQthClearBtn" class="btn btn-xs">Clear</button>
           </div>
+          <span id="adsbQthBadge" class="mono subtle">QTH: Not set</span>
         </div>
-        <div class="radar-canvas-wrap">
-          <canvas id="radarCanvas" width="760" height="560"></canvas>
-        </div>
-        <div id="adsbSelectedCard" class="adsb-selected-card">
-          Click any aircraft on the radar scope or table to inspect flight telemetry.
+
+        <div class="adsb-airband-bar" role="group" aria-label="1-Click Airband AM Crossover">
+          <span class="subtle">Airband AM:</span>
+          <button class="btn btn-xs airband-quick-btn" data-freq="121500000" title="Jump to 121.500 MHz International Air Distress (Guard) AM">121.5 Guard</button>
+          <button class="btn btn-xs airband-quick-btn" data-freq="122800000" title="Jump to 122.800 MHz UNICOM / CTAF AM">122.8 UNICOM</button>
+          <button class="btn btn-xs airband-quick-btn" data-freq="123450000" title="Jump to 123.450 MHz Air-to-Air AM">123.45 Air</button>
         </div>
       </div>
 
-      <div class="deck-card adsb-table-card">
-        <div class="deck-hdr">
-          <h2>Live Aircraft</h2>
-          <span id="adsbStatsSummary" class="mono subtle">0 tracked • 0 pos • 0.0 msg/s</span>
+      <div class="adsb-main-grid">
+        <div class="adsb-radar-card">
+          <div class="deck-hdr">
+            <h2 id="adsbScopeTitle">1090 MHz ADS-B Air Traffic Radar</h2>
+            <div class="adsb-radar-controls">
+              <label class="subtle">Range
+                <select id="adsbRangeSelect">
+                  <option value="25">25 NM</option>
+                  <option value="50">50 NM</option>
+                  <option value="100" selected>100 NM</option>
+                  <option value="200">200 NM</option>
+                </select>
+              </label>
+              <label class="subtle">1090 Gain
+                <input id="adsbGainSlider" type="range" min="0" max="496" value="445" style="width:88px;vertical-align:middle" />
+                <span id="adsbGainVal" class="mono subtle">44.5 dB</span>
+              </label>
+              <button id="adsbClearBtn" class="btn btn-xs">Clear</button>
+            </div>
+          </div>
+          <div class="radar-canvas-wrap">
+            <canvas id="radarCanvas" width="760" height="560"></canvas>
+            <div id="mapOverlayControls" class="map-overlay-controls hidden">
+              <button id="mapZoomInBtn" class="btn btn-xs" title="Zoom In (+)">+</button>
+              <button id="mapZoomOutBtn" class="btn btn-xs" title="Zoom Out (-)">&minus;</button>
+              <button id="mapCenterBtn" class="btn btn-xs" title="Recenter Map on Home QTH or Traffic">Center</button>
+              <button id="mapFollowBtn" class="btn btn-xs" title="Lock camera onto selected aircraft">Follow</button>
+            </div>
+          </div>
+          <div id="adsbSelectedCard" class="adsb-selected-card">
+            Click any aircraft on the radar scope or table to inspect flight telemetry.
+          </div>
         </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Flight / ICAO</th>
-                <th>Alt (ft)</th>
-                <th>Spd</th>
-                <th>Hdg</th>
-                <th>V/S</th>
-                <th>Msgs</th>
-                <th>Age</th>
-              </tr>
-            </thead>
-            <tbody id="adsbTableBody"></tbody>
-          </table>
+
+        <div class="deck-card adsb-table-card">
+          <div class="deck-hdr">
+            <h2>Live Aircraft</h2>
+            <span id="adsbStatsSummary" class="mono subtle">0 tracked &bull; 0 pos &bull; 0.0 msg/s</span>
+          </div>
+          <div class="adsb-table-toolbar">
+            <input id="adsbSearchInput" type="text" autocomplete="off" spellcheck="false" placeholder="Filter callsign, ICAO, N-reg, airline..." />
+            <button id="adsbExportCsvBtn" class="btn btn-xs" title="Download tracked aircraft as CSV">Export CSV</button>
+            <button id="adsbExportGeoBtn" class="btn btn-xs" title="Download aircraft positions &amp; trails as GeoJSON">Export GeoJSON</button>
+            <button id="adsbSbsBtn" class="btn btn-xs btn-toggle" title="Toggle local SBS-1 BaseStation TCP feed on localhost:30003">SBS-1 :30003</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table adsb-data-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="flight">Flight / ICAO</th>
+                  <th class="sortable" data-sort="dist">Dist</th>
+                  <th class="sortable" data-sort="alt">Alt</th>
+                  <th class="sortable" data-sort="spd">Spd</th>
+                  <th class="sortable" data-sort="hdg">Hdg</th>
+                  <th class="sortable" data-sort="vr">V/S</th>
+                  <th class="sortable" data-sort="msgs">Msgs</th>
+                  <th class="sortable" data-sort="age">Age</th>
+                </tr>
+              </thead>
+              <tbody id="adsbTableBody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>

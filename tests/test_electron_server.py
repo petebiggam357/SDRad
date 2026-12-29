@@ -138,3 +138,109 @@ def test_electron_radio_server_bootstrap_cmd_sse_and_pcm_stream():
         controller.stop()
         server.server_close()
         t.join(timeout=2.0)
+
+
+def test_electron_server_adsb_qth_gain_export_sbs_and_airband_quick(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    server, controller = create_server(host="127.0.0.1", port=0, force_demo=True, host_audio_enabled=False)
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    t.start()
+
+    def _post_cmd(payload: dict) -> dict:
+        req = urllib.request.Request(
+            f"{base}/api/cmd",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10.0) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    try:
+        # 1. Bootstrap exposes ADS-B settings defaults
+        with urllib.request.urlopen(f"{base}/api/bootstrap", timeout=3.0) as resp:
+            boot = json.loads(resp.read().decode("utf-8"))
+            assert "home_lat" in boot and "home_lon" in boot
+            assert boot["adsb_gain_tenth_db"] == controller.settings.adsb_gain_tenth_db
+            assert boot["adsb_sbs_enabled"] is False
+            assert boot["snapshot"]["adsb_gain_tenth_db"] == controller.settings.adsb_gain_tenth_db
+
+        # 2. Home QTH set & clear + SSE sync
+        res_qth = _post_cmd({"cmd": "set_home_location", "lat": 37.6213, "lon": -122.3790})
+        assert res_qth["ok"] is True
+        assert abs(res_qth["home_lat"] - 37.6213) < 1e-4
+        assert abs(res_qth["home_lon"] - (-122.3790)) < 1e-4
+        assert controller.adsb.snapshot()["home_lat"] == 37.6213
+
+        with urllib.request.urlopen(f"{base}/api/events", timeout=3.0) as sse:
+            line = sse.readline().decode("utf-8")
+            frame = json.loads(line[6:])
+            assert abs(frame["home_lat"] - 37.6213) < 1e-4
+            assert abs(frame["home_lon"] - (-122.3790)) < 1e-4
+
+        # 3. Auto-Boost 1090 MHz Gain save & restore
+        _post_cmd({"cmd": "set_rf_gain", "auto": False, "gain_tenth_db": 280})
+        assert controller.source is not None
+        assert controller.source.gain_auto is False
+        assert controller.source.gain_tenth_db == 280
+
+        res_adsb = _post_cmd({"cmd": "set_app_mode", "mode": "adsb"})
+        assert res_adsb["ok"] is True
+        assert res_adsb["app_mode"] == "adsb"
+        assert controller.source.gain_auto is False
+        assert controller.source.gain_tenth_db == controller.settings.adsb_gain_tenth_db
+        # Radio gain setting must remain preserved while in ADS-B mode
+        assert controller.settings.gain_tenth_db == 280
+
+        # Adjust ADS-B gain live while in ADS-B mode
+        res_ag = _post_cmd({"cmd": "set_adsb_gain", "gain_tenth_db": 480})
+        assert res_ag["ok"] is True
+        assert res_ag["adsb_gain_tenth_db"] == 480
+        assert controller.source.gain_tenth_db == 480
+
+        # Export ADS-B CSV & GeoJSON
+        res_csv = _post_cmd({"cmd": "export_adsb", "format": "csv"})
+        assert res_csv["ok"] is True
+        assert res_csv["filename"].endswith(".csv")
+        assert "icao" in res_csv["content"].lower()
+
+        res_geo = _post_cmd({"cmd": "export_adsb", "format": "geojson"})
+        assert res_geo["ok"] is True
+        assert res_geo["filename"].endswith(".geojson")
+        gj = json.loads(res_geo["content"])
+        assert gj["type"] == "FeatureCollection"
+
+        # SBS-1 TCP 30003 toggle on/off
+        res_sbs_on = _post_cmd({"cmd": "set_sbs_enabled", "enabled": True})
+        assert res_sbs_on["ok"] is True
+        assert res_sbs_on["port"] == 30003
+        res_sbs_off = _post_cmd({"cmd": "set_sbs_enabled", "enabled": False})
+        assert res_sbs_off["ok"] is True
+        assert res_sbs_off["enabled"] is False
+
+        # 4. 1-click Airband Crossover switches back to Radio AM & restores Radio gain
+        res_air = _post_cmd({"cmd": "tune_airband_quick", "freq_hz": 121_500_000})
+        assert res_air["ok"] is True
+        assert res_air["app_mode"] == "radio"
+        assert res_air["freq_hz"] == 121_500_000
+        assert res_air["mode"] == "AM"
+        assert controller.band_id == "air"
+        assert controller.source.gain_auto is False
+        assert controller.source.gain_tenth_db == 280
+
+        # Clear Home QTH
+        res_clr = _post_cmd({"cmd": "set_home_location", "lat": None, "lon": None})
+        assert res_clr["ok"] is True
+        assert res_clr["home_lat"] is None
+        assert res_clr["home_lon"] is None
+    finally:
+        # Restore default adsb gain so user config file isn't left mutated
+        controller.set_adsb_gain(445)
+        controller.set_home_location(None, None)
+        server.shutdown_event.set()
+        server.shutdown()
+        controller.stop()
+        server.server_close()
+        t.join(timeout=2.0)

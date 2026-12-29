@@ -19,11 +19,26 @@
     lastHistoryHash: "",
     lastDecodedHash: "",
     appMode: "radio",
+    adsbViewMode: "ppi",
     adsbRangeNm: 100,
     selectedIcao: null,
+    followIcao: false,
+    adsbSortKey: "msgs",
+    adsbSortDir: -1,
+    adsbSearch: "",
+    adsbEmergencyIcao: null,
     radarSweepAngle: 0,
     radarAircraftPts: [],
     lastAdsbHash: "",
+    mapCenterLat: 37.35,
+    mapCenterLon: -122.0,
+    mapZoom: 8,
+    mapInitialized: false,
+    mapDragging: false,
+    mapDragStartX: 0,
+    mapDragStartY: 0,
+    mapDragMoved: false,
+    mapTiles: new Map(),
   };
 
   // --- 48 kHz Stereo Drift-Locked AudioWorklet Player (gapless Chromium real-time audio thread) ---
@@ -535,7 +550,7 @@
     ctx.restore();
   }
 
-  // --- ADS-B 1090 MHz PPI Aviation Radar Scope ---
+  // --- ADS-B 1090 MHz PPI Radar & Interactive Dark Aviation Map ---
   function altColor(altFt) {
     if (altFt == null) return "#98abc2";
     if (altFt < 10000) return "#38bdf8";   // Low / Approach
@@ -543,24 +558,440 @@
     return "#f59e0b";                       // High cruise FL250+
   }
 
-  function drawRadar(adsb) {
-    const c = document.getElementById("radarCanvas");
-    if (!c) return;
-    const rect = c.getBoundingClientRect();
-    if (rect.width < 20 || rect.height < 20) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const tw = Math.round(rect.width * dpr);
-    const th = Math.round(rect.height * dpr);
-    if (c.width !== tw || c.height !== th) {
-      c.width = tw;
-      c.height = th;
+  function altTrailColor(altFt, alpha) {
+    if (altFt == null) return `rgba(152, 171, 194, ${alpha})`;
+    if (altFt < 10000) return `rgba(56, 189, 248, ${alpha})`;
+    if (altFt < 25000) return `rgba(34, 197, 94, ${alpha})`;
+    return `rgba(245, 158, 11, ${alpha})`;
+  }
+
+  function isEmergencyAircraft(a) {
+    if (!a) return false;
+    return !!(a.emergency || a.squawk === "7700" || a.squawk === "7600" || a.squawk === "7500");
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function drawAircraftIcon(ctx, x, y, headingDeg, category, color, isSel, isEmg) {
+    const hdgRad = ((headingDeg || 0) * Math.PI) / 180;
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (isEmg) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 13, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(239, 68, 68, 0.24)";
+      ctx.fill();
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    } else if (isSel) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
     }
 
-    const ctx = c.getContext("2d");
+    ctx.rotate(hdgRad);
+    ctx.fillStyle = isEmg ? "#ef4444" : isSel ? "#f0f6fc" : color;
+    ctx.strokeStyle = isEmg ? "#fecaca" : isSel ? "#38bdf8" : "#0a1017";
+    ctx.lineWidth = 1;
+
+    ctx.beginPath();
+    if (category === "heavy" || category === "large") {
+      // Swept-wing jet airliner silhouette
+      ctx.moveTo(0, -10);
+      ctx.lineTo(1.8, -4);
+      ctx.lineTo(9.5, 1.5);
+      ctx.lineTo(9.5, 3.6);
+      ctx.lineTo(1.8, 0.8);
+      ctx.lineTo(1.5, 6.2);
+      ctx.lineTo(4.6, 8.6);
+      ctx.lineTo(4.6, 9.8);
+      ctx.lineTo(0, 8.3);
+      ctx.lineTo(-4.6, 9.8);
+      ctx.lineTo(-4.6, 8.6);
+      ctx.lineTo(-1.5, 6.2);
+      ctx.lineTo(-1.8, 0.8);
+      ctx.lineTo(-9.5, 3.6);
+      ctx.lineTo(-9.5, 1.5);
+      ctx.lineTo(-1.8, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (category === "light") {
+      // Straight-wing prop plane
+      ctx.moveTo(0, -8.5);
+      ctx.lineTo(1.4, -2.5);
+      ctx.lineTo(8, -1.5);
+      ctx.lineTo(8, 0.6);
+      ctx.lineTo(1.3, 0.6);
+      ctx.lineTo(1.1, 5.5);
+      ctx.lineTo(3.6, 7.2);
+      ctx.lineTo(3.6, 8.4);
+      ctx.lineTo(0, 7.2);
+      ctx.lineTo(-3.6, 8.4);
+      ctx.lineTo(-3.6, 7.2);
+      ctx.lineTo(-1.1, 5.5);
+      ctx.lineTo(-1.3, 0.6);
+      ctx.lineTo(-8, 0.6);
+      ctx.lineTo(-8, -1.5);
+      ctx.lineTo(-1.4, -2.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (category === "rotorcraft") {
+      // Helicopter cabin + tail boom + crossed rotor
+      ctx.ellipse(0, -1, 3.2, 4.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, 3.5);
+      ctx.lineTo(0, 9.5);
+      ctx.moveTo(-2.5, 9.2);
+      ctx.lineTo(2.5, 9.2);
+      ctx.moveTo(-7.5, -5.5);
+      ctx.lineTo(7.5, 3.5);
+      ctx.moveTo(7.5, -5.5);
+      ctx.lineTo(-7.5, 3.5);
+      ctx.strokeStyle = isEmg ? "#ef4444" : isSel ? "#f0f6fc" : color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    } else if (category === "military" || category === "uav") {
+      // Delta-wing military / UAV silhouette
+      ctx.moveTo(0, -9.5);
+      ctx.lineTo(7.5, 5.5);
+      ctx.lineTo(2.2, 4.2);
+      ctx.lineTo(0, 7.5);
+      ctx.lineTo(-2.2, 4.2);
+      ctx.lineTo(-7.5, 5.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      // Standard directional chevron
+      ctx.moveTo(0, -8.5);
+      ctx.lineTo(6.2, 6);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(-6.2, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawAircraftTag(ctx, a, x, y, col, isSel, isEmg) {
+    const call = a.callsign || a.icao;
+    const altTxt = a.altitude_ft != null
+      ? (a.altitude_ft >= 18000 ? `FL${Math.round(a.altitude_ft / 100)}` : `${a.altitude_ft}ft`)
+      : "—";
+    const spdTxt = a.speed_kt != null ? `${Math.round(a.speed_kt)}kt` : "";
+    const vrArrow = a.vrate_fpm > 250 ? "↑" : a.vrate_fpm < -250 ? "↓" : "";
+    const sqTag = isEmg && a.squawk ? ` [${a.squawk}]` : "";
+    ctx.font = "11px monospace";
+    ctx.textAlign = "left";
+    ctx.fillStyle = isEmg ? "#fecaca" : isSel ? "#f0f6fc" : col;
+    ctx.fillText(`${call}${sqTag}`, x + 12, y - 2);
+    ctx.fillStyle = "#98abc2";
+    ctx.fillText(`${altTxt}${vrArrow} ${spdTxt}`.trim(), x + 12, y + 10);
+  }
+
+  function drawHomeMarker(ctx, x, y) {
     ctx.save();
-    ctx.scale(dpr, dpr);
-    const w = rect.width;
-    const h = rect.height;
+    ctx.translate(x, y);
+    ctx.strokeStyle = "#38bdf8";
+    ctx.fillStyle = "rgba(56, 189, 248, 0.25)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-9, 0);
+    ctx.lineTo(9, 0);
+    ctx.moveTo(0, -9);
+    ctx.lineTo(0, 9);
+    ctx.stroke();
+    ctx.font = "10px monospace";
+    ctx.fillStyle = "#38bdf8";
+    ctx.textAlign = "left";
+    ctx.fillText("QTH", 8, -6);
+    ctx.restore();
+  }
+
+  // Web Mercator helpers for Dark Map mode
+  function latLonToWorldPx(lat, lon, zoom) {
+    const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
+    const scale = 256 * Math.pow(2, zoom);
+    const x = ((lon + 180) / 360) * scale;
+    const sinLat = Math.sin((clampedLat * Math.PI) / 180);
+    const y = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) / (4 * Math.PI)) * scale;
+    return { x, y };
+  }
+
+  function worldPxToLatLon(wx, wy, zoom) {
+    const scale = 256 * Math.pow(2, zoom);
+    const lon = (wx / scale) * 360 - 180;
+    const n = Math.PI - (2 * Math.PI * wy) / scale;
+    const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+    return { lat: Math.max(-85, Math.min(85, lat)), lon: ((lon + 540) % 360) - 180 };
+  }
+
+  function destLatLon(lat, lon, bearingDeg, distNm) {
+    const R = 3440.065; // Earth radius in NM
+    const d = distNm / R;
+    const brg = (bearingDeg * Math.PI) / 180;
+    const lat1 = (lat * Math.PI) / 180;
+    const lon1 = (lon * Math.PI) / 180;
+    const lat2 = Math.asin(
+      Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(brg)
+    );
+    const lon2 = lon1 + Math.atan2(
+      Math.sin(brg) * Math.sin(d) * Math.cos(lat1),
+      Math.cos(d) - Math.sin(lat1) * Math.sin(lat2)
+    );
+    return { lat: (lat2 * 180) / Math.PI, lon: (lon2 * 180) / Math.PI };
+  }
+
+  function getMapTile(z, tx, ty) {
+    const n = 1 << z;
+    if (ty < 0 || ty >= n) return null;
+    const wx = ((tx % n) + n) % n;
+    const key = `${z}/${wx}/${ty}`;
+    let entry = state.mapTiles.get(key);
+    if (entry) return entry;
+    if (state.mapTiles.size > 140) {
+      const oldest = state.mapTiles.keys().next().value;
+      state.mapTiles.delete(oldest);
+    }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    entry = { img, status: "loading" };
+    state.mapTiles.set(key, entry);
+    img.onload = () => {
+      entry.status = "ok";
+      if (state.appMode === "adsb" && state.adsbViewMode === "map" && state.snap) {
+        drawAdsbCanvas(state.snap.adsb);
+      }
+    };
+    img.onerror = () => {
+      entry.status = "err";
+    };
+    const sub = ["a", "b", "c"][(wx + ty) % 3];
+    img.src = `https://${sub}.basemaps.cartocdn.com/dark_all/${z}/${wx}/${ty}.png`;
+    return entry;
+  }
+
+  function drawPolarCoverage(ctx, polarMaxNm, homeLat, homeLon, toXY) {
+    if (!Array.isArray(polarMaxNm) || polarMaxNm.length < 36) return;
+    if (homeLat == null || homeLon == null) return;
+    let maxVal = 0;
+    for (let i = 0; i < 36; i++) {
+      if (polarMaxNm[i] > maxVal) maxVal = polarMaxNm[i];
+    }
+    if (maxVal < 0.2) return;
+
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i < 36; i++) {
+      const brg = i * 10 + 5;
+      const dist = Math.max(0, Number(polarMaxNm[i]) || 0);
+      const pt = destLatLon(homeLat, homeLon, brg, dist);
+      const xy = toXY(pt.lat, pt.lon);
+      if (i === 0) ctx.moveTo(xy.x, xy.y);
+      else ctx.lineTo(xy.x, xy.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(56, 189, 248, 0.11)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawDarkMap(ctx, w, h, adsb) {
+    const list = (adsb && adsb.aircraft) || [];
+    const positioned = list.filter((a) => a.lat != null && a.lon != null);
+    const homeLat = adsb && adsb.home_lat != null ? adsb.home_lat : (state.snap ? state.snap.home_lat : null);
+    const homeLon = adsb && adsb.home_lon != null ? adsb.home_lon : (state.snap ? state.snap.home_lon : null);
+
+    // Initialize map center once from Home QTH or mean traffic
+    if (!state.mapInitialized) {
+      if (homeLat != null && homeLon != null) {
+        state.mapCenterLat = homeLat;
+        state.mapCenterLon = homeLon;
+        state.mapInitialized = true;
+      } else if (positioned.length > 0) {
+        let sLat = 0;
+        let sLon = 0;
+        for (const a of positioned) {
+          sLat += a.lat;
+          sLon += a.lon;
+        }
+        state.mapCenterLat = sLat / positioned.length;
+        state.mapCenterLon = sLon / positioned.length;
+        state.mapInitialized = true;
+      }
+    }
+
+    // Follow-lock selected aircraft
+    if (state.followIcao && state.selectedIcao) {
+      const target = positioned.find((a) => a.icao === state.selectedIcao);
+      if (target) {
+        state.mapCenterLat = target.lat;
+        state.mapCenterLon = target.lon;
+      }
+    }
+
+    const z = Math.max(4, Math.min(13, Math.round(state.mapZoom)));
+    const centerWorld = latLonToWorldPx(state.mapCenterLat, state.mapCenterLon, z);
+    const originX = centerWorld.x - w / 2;
+    const originY = centerWorld.y - h / 2;
+
+    const toXY = (lat, lon) => {
+      const wp = latLonToWorldPx(lat, lon, z);
+      return { x: wp.x - originX, y: wp.y - originY };
+    };
+
+    // Dark base fill
+    ctx.fillStyle = "#0a1017";
+    ctx.fillRect(0, 0, w, h);
+
+    // Online dark map tiles (CartoDB Dark Matter) with seamless offline graticule fallback
+    const minTx = Math.floor(originX / 256);
+    const maxTx = Math.floor((originX + w) / 256);
+    const minTy = Math.floor(originY / 256);
+    const maxTy = Math.floor((originY + h) / 256);
+    let anyTileOk = false;
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      for (let tx = minTx; tx <= maxTx; tx++) {
+        const tile = getMapTile(z, tx, ty);
+        if (tile && tile.status === "ok") {
+          ctx.drawImage(tile.img, Math.round(tx * 256 - originX), Math.round(ty * 256 - originY), 256, 256);
+          anyTileOk = true;
+        }
+      }
+    }
+
+    // Aviation lat/lon graticule (stronger when offline, subtle overlay when tiles loaded)
+    const topLeft = worldPxToLatLon(originX, originY, z);
+    const botRight = worldPxToLatLon(originX + w, originY + h, z);
+    const degStep = z <= 5 ? 5 : z <= 7 ? 2 : z <= 9 ? 1 : z <= 11 ? 0.5 : 0.25;
+    ctx.strokeStyle = anyTileOk ? "rgba(56, 189, 248, 0.08)" : "rgba(56, 189, 248, 0.16)";
+    ctx.lineWidth = 1;
+    ctx.font = "10px monospace";
+    ctx.fillStyle = "#6c829d";
+
+    const latStart = Math.floor(botRight.lat / degStep) * degStep;
+    const latEnd = Math.ceil(topLeft.lat / degStep) * degStep;
+    for (let lat = latStart; lat <= latEnd; lat += degStep) {
+      const p = toXY(lat, state.mapCenterLon);
+      if (p.y < 0 || p.y > h) continue;
+      ctx.beginPath();
+      ctx.moveTo(0, p.y);
+      ctx.lineTo(w, p.y);
+      ctx.stroke();
+      ctx.textAlign = "left";
+      ctx.fillText(`${lat.toFixed(degStep < 1 ? 2 : 0)}°`, 6, p.y - 3);
+    }
+
+    const lonStart = Math.floor(topLeft.lon / degStep) * degStep;
+    const lonEnd = Math.ceil(botRight.lon / degStep) * degStep;
+    for (let lon = lonStart; lon <= lonEnd; lon += degStep) {
+      const p = toXY(state.mapCenterLat, lon);
+      if (p.x < 0 || p.x > w) continue;
+      ctx.beginPath();
+      ctx.moveTo(p.x, 0);
+      ctx.lineTo(p.x, h);
+      ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.fillText(`${lon.toFixed(degStep < 1 ? 2 : 0)}°`, p.x, h - 6);
+    }
+
+    // Home QTH range rings + Antenna Polar Coverage polygon
+    const rangeNm = state.adsbRangeNm || 100;
+    if (homeLat != null && homeLon != null) {
+      drawPolarCoverage(ctx, adsb && adsb.polar_max_nm, homeLat, homeLon, toXY);
+      const hp = toXY(homeLat, homeLon);
+      const edgePt = destLatLon(homeLat, homeLon, 0, rangeNm);
+      const edgePx = toXY(edgePt.lat, edgePt.lon);
+      const maxR = Math.abs(hp.y - edgePx.y);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
+      ctx.lineWidth = 1;
+      ctx.font = "10px monospace";
+      ctx.fillStyle = "#7c94b0";
+      ctx.textAlign = "left";
+      for (let ring = 1; ring <= 4; ring++) {
+        const r = (maxR * ring) / 4;
+        ctx.beginPath();
+        ctx.arc(hp.x, hp.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+        const nm = Math.round((rangeNm * ring) / 4);
+        ctx.fillText(`${nm} NM`, hp.x + 4, hp.y - r + 11);
+      }
+      drawHomeMarker(ctx, hp.x, hp.y);
+    }
+
+    // Aircraft trails & category icons
+    state.radarAircraftPts = [];
+    for (const a of positioned) {
+      const col = altColor(a.altitude_ft);
+      const isSel = a.icao === state.selectedIcao;
+      const isEmg = isEmergencyAircraft(a);
+
+      if (a.trail && a.trail.length > 1) {
+        ctx.strokeStyle = isEmg
+          ? "rgba(239, 68, 68, 0.85)"
+          : isSel
+            ? col
+            : altTrailColor(a.altitude_ft, 0.48);
+        ctx.lineWidth = isSel || isEmg ? 2.1 : 1.3;
+        ctx.beginPath();
+        a.trail.forEach((pt, idx) => {
+          const p = toXY(pt[0], pt[1]);
+          if (idx === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        ctx.stroke();
+      }
+
+      const p = toXY(a.lat, a.lon);
+      state.radarAircraftPts.push({ icao: a.icao, x: p.x, y: p.y });
+      if (p.x < -30 || p.x > w + 30 || p.y < -30 || p.y > h + 30) continue;
+      drawAircraftIcon(ctx, p.x, p.y, a.heading_deg, a.category, col, isSel, isEmg);
+      drawAircraftTag(ctx, a, p.x, p.y, col, isSel, isEmg);
+    }
+
+    // Bottom-left map status badge
+    ctx.fillStyle = "rgba(10, 16, 23, 0.82)";
+    ctx.fillRect(8, h - 24, 212, 18);
+    ctx.fillStyle = "#98abc2";
+    ctx.font = "10.5px monospace";
+    ctx.textAlign = "left";
+    const modeTag = anyTileOk ? `Z${z} • Dark Tiles` : `Z${z} • Offline Graticule`;
+    ctx.fillText(`${modeTag} • ${state.mapCenterLat.toFixed(2)}, ${state.mapCenterLon.toFixed(2)}`, 14, h - 11);
+
+    if (positioned.length === 0) {
+      ctx.fillStyle = "rgba(10, 16, 23, 0.78)";
+      ctx.fillRect(w / 2 - 195, 14, 390, 26);
+      ctx.fillStyle = "#98abc2";
+      ctx.font = "12px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Listening on 1090.0 MHz (2.0 MSps) — set Home QTH for instant Local CPR", w / 2, 31);
+    }
+  }
+
+  function drawPpiRadar(ctx, w, h, adsb) {
     const cx = w / 2;
     const cy = h / 2;
     const maxR = Math.min(w, h) * 0.44;
@@ -611,31 +1042,35 @@
     }
 
     const list = (adsb && adsb.aircraft) || [];
-    const positioned = list.filter((a) => a.lat !== null && a.lon !== null);
+    const positioned = list.filter((a) => a.lat != null && a.lon != null);
+    const homeLat = adsb && adsb.home_lat != null ? adsb.home_lat : (state.snap ? state.snap.home_lat : null);
+    const homeLon = adsb && adsb.home_lon != null ? adsb.home_lon : (state.snap ? state.snap.home_lon : null);
     state.radarAircraftPts = [];
 
-    if (positioned.length === 0) {
-      ctx.fillStyle = "#98abc2";
-      ctx.font = "13px sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText(
-        "Listening on 1090.0 MHz (2.0 MSps) for Mode-S ADS-B aircraft...",
-        cx,
-        cy + 28
-      );
-      ctx.restore();
-      return;
+    let refLat = homeLat;
+    let refLon = homeLon;
+    if (refLat == null || refLon == null) {
+      if (positioned.length === 0) {
+        ctx.fillStyle = "#98abc2";
+        ctx.font = "13px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(
+          "Listening on 1090.0 MHz (2.0 MSps) for Mode-S ADS-B aircraft...",
+          cx,
+          cy + 28
+        );
+        return;
+      }
+      let sumLat = 0;
+      let sumLon = 0;
+      for (const a of positioned) {
+        sumLat += a.lat;
+        sumLon += a.lon;
+      }
+      refLat = sumLat / positioned.length;
+      refLon = sumLon / positioned.length;
     }
 
-    // Center scope on mean position of tracked traffic so aircraft stay framed automatically
-    let sumLat = 0;
-    let sumLon = 0;
-    for (const a of positioned) {
-      sumLat += a.lat;
-      sumLon += a.lon;
-    }
-    const refLat = sumLat / positioned.length;
-    const refLon = sumLon / positioned.length;
     const cosLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
     const nmToPx = maxR / rangeNm;
     const toXY = (lat, lon) => ({
@@ -643,14 +1078,33 @@
       y: cy - (lat - refLat) * 60.0 * nmToPx,
     });
 
+    // Antenna polar coverage & Home QTH marker when QTH is set
+    if (homeLat != null && homeLon != null) {
+      drawPolarCoverage(ctx, adsb && adsb.polar_max_nm, homeLat, homeLon, toXY);
+      drawHomeMarker(ctx, cx, cy);
+    }
+
+    if (positioned.length === 0) {
+      ctx.fillStyle = "#98abc2";
+      ctx.font = "12.5px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Listening on 1090.0 MHz (2.0 MSps) — Home QTH Local CPR active", cx, cy + 32);
+      return;
+    }
+
     for (const a of positioned) {
       const col = altColor(a.altitude_ft);
       const isSel = a.icao === state.selectedIcao;
+      const isEmg = isEmergencyAircraft(a);
 
-      // Breadcrumb trail
+      // Altitude-colored flight trail
       if (a.trail && a.trail.length > 1) {
-        ctx.strokeStyle = isSel ? "rgba(230, 237, 245, 0.65)" : "rgba(56, 189, 248, 0.28)";
-        ctx.lineWidth = isSel ? 1.8 : 1.1;
+        ctx.strokeStyle = isEmg
+          ? "rgba(239, 68, 68, 0.85)"
+          : isSel
+            ? col
+            : altTrailColor(a.altitude_ft, 0.42);
+        ctx.lineWidth = isSel || isEmg ? 2.0 : 1.2;
         ctx.beginPath();
         a.trail.forEach((pt, idx) => {
           const p = toXY(pt[0], pt[1]);
@@ -662,75 +1116,173 @@
 
       const p = toXY(a.lat, a.lon);
       state.radarAircraftPts.push({ icao: a.icao, x: p.x, y: p.y });
+      drawAircraftIcon(ctx, p.x, p.y, a.heading_deg, a.category, col, isSel, isEmg);
+      drawAircraftTag(ctx, a, p.x, p.y, col, isSel, isEmg);
+    }
+  }
 
-      // Directional aircraft chevron
-      const hdgRad = ((a.heading_deg || 0) * Math.PI) / 180;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(hdgRad);
-      ctx.beginPath();
-      ctx.moveTo(0, -8);
-      ctx.lineTo(6, 6);
-      ctx.lineTo(0, 3);
-      ctx.lineTo(-6, 6);
-      ctx.closePath();
-      ctx.fillStyle = isSel ? "#f0f6fc" : col;
-      ctx.fill();
-      if (isSel) {
-        ctx.strokeStyle = "#38bdf8";
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // Aviation data tag
-      const call = a.callsign || a.icao;
-      const altTxt = a.altitude_ft != null ? (a.altitude_ft >= 18000 ? `FL${Math.round(a.altitude_ft / 100)}` : `${a.altitude_ft}ft`) : "—";
-      const spdTxt = a.speed_kt != null ? `${Math.round(a.speed_kt)}kt` : "";
-      const vrArrow = a.vrate_fpm > 250 ? "↑" : a.vrate_fpm < -250 ? "↓" : "";
-      ctx.font = "11px monospace";
-      ctx.textAlign = "left";
-      ctx.fillStyle = isSel ? "#f0f6fc" : col;
-      ctx.fillText(call, p.x + 10, p.y - 2);
-      ctx.fillStyle = "#98abc2";
-      ctx.fillText(`${altTxt}${vrArrow} ${spdTxt}`.trim(), p.x + 10, p.y + 10);
+  function drawAdsbCanvas(adsb) {
+    const c = document.getElementById("radarCanvas");
+    if (!c) return;
+    const rect = c.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const tw = Math.round(rect.width * dpr);
+    const th = Math.round(rect.height * dpr);
+    if (c.width !== tw || c.height !== th) {
+      c.width = tw;
+      c.height = th;
     }
 
+    const ctx = c.getContext("2d");
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    if (state.adsbViewMode === "map") {
+      drawDarkMap(ctx, rect.width, rect.height, adsb);
+    } else {
+      drawPpiRadar(ctx, rect.width, rect.height, adsb);
+    }
     ctx.restore();
+  }
+
+  function sortAndFilterAircraft(list) {
+    const q = state.adsbSearch.trim().toLowerCase();
+    let arr = list.slice();
+    if (q) {
+      arr = arr.filter((a) =>
+        (a.callsign && a.callsign.toLowerCase().includes(q)) ||
+        (a.icao && a.icao.toLowerCase().includes(q)) ||
+        (a.airline && a.airline.toLowerCase().includes(q)) ||
+        (a.registration && a.registration.toLowerCase().includes(q)) ||
+        (a.country && a.country.toLowerCase().includes(q)) ||
+        (a.squawk && a.squawk.includes(q))
+      );
+    }
+
+    const key = state.adsbSortKey;
+    const dir = state.adsbSortDir;
+    arr.sort((a, b) => {
+      // Always bubble active emergencies to top
+      const ea = isEmergencyAircraft(a) ? 1 : 0;
+      const eb = isEmergencyAircraft(b) ? 1 : 0;
+      if (ea !== eb) return eb - ea;
+
+      if (key === "flight") {
+        const sa = (a.callsign || a.icao || "").toUpperCase();
+        const sb = (b.callsign || b.icao || "").toUpperCase();
+        return sa.localeCompare(sb) * dir;
+      }
+      const fieldMap = {
+        dist: "distance_nm",
+        alt: "altitude_ft",
+        spd: "speed_kt",
+        hdg: "heading_deg",
+        vr: "vrate_fpm",
+        msgs: "msg_count",
+        age: "age_sec",
+      };
+      const f = fieldMap[key] || "msg_count";
+      const va = a[f];
+      const vb = b[f];
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return (va - vb) * dir;
+    });
+    return arr;
   }
 
   function updateAdsbView(snap) {
     const adsb = snap.adsb || { aircraft: [], tracked_count: 0, with_position: 0, frames_per_sec: 0 };
     document.getElementById("adsbStatsSummary").textContent =
-      `${adsb.tracked_count} tracked • ${adsb.with_position} pos • ${adsb.frames_per_sec.toFixed(1)} msg/s`;
+      `${adsb.tracked_count} tracked • ${adsb.with_position} pos • ${(adsb.frames_per_sec || 0).toFixed(1)} msg/s`;
 
+    // Sync persisted 1090 MHz gain slider from SSE
+    const adsbGain = snap.adsb_gain_tenth_db != null ? snap.adsb_gain_tenth_db : snap.gain_tenth_db;
     const gSlider = document.getElementById("adsbGainSlider");
-    if (document.activeElement !== gSlider) gSlider.value = snap.gain_tenth_db;
-    document.getElementById("adsbGainVal").textContent = snap.gain_auto
-      ? "AGC"
-      : `${(snap.gain_tenth_db / 10).toFixed(1)} dB`;
+    if (document.activeElement !== gSlider && adsbGain != null) gSlider.value = adsbGain;
+    document.getElementById("adsbGainVal").textContent = `${((adsbGain || 0) / 10).toFixed(1)} dB`;
 
-    drawRadar(adsb);
+    // Sync Home QTH badge
+    const hLat = snap.home_lat != null ? snap.home_lat : adsb.home_lat;
+    const hLon = snap.home_lon != null ? snap.home_lon : adsb.home_lon;
+    const qthBadge = document.getElementById("adsbQthBadge");
+    if (hLat != null && hLon != null) {
+      qthBadge.textContent = `QTH: ${Number(hLat).toFixed(3)}, ${Number(hLon).toFixed(3)}`;
+    } else {
+      qthBadge.textContent = "QTH: Not set";
+    }
 
-    const hash = JSON.stringify(adsb.aircraft) + "|" + String(state.selectedIcao);
+    // Sync SBS-1 :30003 toggle button
+    const sbsBtn = document.getElementById("adsbSbsBtn");
+    const sbsOn = !!snap.adsb_sbs_enabled;
+    sbsBtn.classList.toggle("active", sbsOn);
+    sbsBtn.textContent = sbsOn ? "SBS-1 :30003 ON" : "SBS-1 :30003";
+
+    // Sync Follow button state
+    const followBtn = document.getElementById("mapFollowBtn");
+    if (followBtn) followBtn.classList.toggle("active", !!state.followIcao);
+
+    // Emergency Squawk Alert Banner (7700 / 7600 / 7500)
+    const emgList = (adsb.aircraft || []).filter(isEmergencyAircraft);
+    const emgBanner = document.getElementById("adsbEmergencyBanner");
+    if (emgList.length > 0) {
+      const e = emgList[0];
+      state.adsbEmergencyIcao = e.icao;
+      const reason = e.squawk === "7700" || e.emergency === "EMERGENCY"
+        ? "GENERAL EMERGENCY"
+        : e.squawk === "7600" || e.emergency === "RADIO_FAIL"
+          ? "LOST COMMS"
+          : "HIJACK";
+      const altStr = e.altitude_ft != null ? ` • ${e.altitude_ft.toLocaleString()} ft` : "";
+      const distStr = e.distance_nm != null ? ` • ${e.distance_nm.toFixed(1)} NM` : "";
+      document.getElementById("adsbEmergencyText").textContent =
+        `EMERGENCY SQUAWK ${e.squawk || ""} (${reason}) — ${e.callsign || e.icao} (${e.icao})${altStr}${distStr}`;
+      emgBanner.classList.remove("hidden");
+    } else {
+      state.adsbEmergencyIcao = null;
+      emgBanner.classList.add("hidden");
+    }
+
+    drawAdsbCanvas(adsb);
+
+    const hash = [
+      JSON.stringify(adsb.aircraft),
+      state.selectedIcao,
+      state.followIcao,
+      state.adsbSortKey,
+      state.adsbSortDir,
+      state.adsbSearch,
+    ].join("|");
+
     if (hash !== state.lastAdsbHash) {
       state.lastAdsbHash = hash;
+      const sorted = sortAndFilterAircraft(adsb.aircraft || []);
       const tb = document.getElementById("adsbTableBody");
       tb.innerHTML = "";
-      let selObj = null;
-      for (const a of adsb.aircraft) {
-        if (a.icao === state.selectedIcao) selObj = a;
+      let selObj = (adsb.aircraft || []).find((a) => a.icao === state.selectedIcao) || null;
+
+      for (const a of sorted) {
         const tr = document.createElement("tr");
+        const isEmg = isEmergencyAircraft(a);
         if (a.icao === state.selectedIcao) tr.classList.add("row-selected");
+        if (isEmg) tr.classList.add("row-emergency");
         const vr = a.vrate_fpm != null ? (a.vrate_fpm > 0 ? `+${a.vrate_fpm}` : `${a.vrate_fpm}`) : "—";
+        const distTxt = a.distance_nm != null ? `${a.distance_nm.toFixed(1)}` : "—";
+        const subMeta = [a.icao, a.registration].filter(Boolean).join(" • ");
+        const sqHtml = isEmg && a.squawk ? ` <span class="adsb-squawk-emg mono">${escapeHtml(a.squawk)}</span>` : "";
         tr.innerHTML = `
-          <td><strong>${a.callsign || "—"}</strong> <span class="mono subtle">${a.icao}</span></td>
+          <td>
+            <strong>${escapeHtml(a.flag ? `${a.flag} ` : "")}${escapeHtml(a.callsign || "—")}</strong>${sqHtml}
+            <div class="mono subtle">${escapeHtml(subMeta)}</div>
+          </td>
+          <td class="mono">${distTxt}</td>
           <td class="mono">${a.altitude_ft != null ? a.altitude_ft.toLocaleString() : "—"}</td>
           <td class="mono">${a.speed_kt != null ? Math.round(a.speed_kt) : "—"}</td>
           <td class="mono">${a.heading_deg != null ? `${Math.round(a.heading_deg)}°` : "—"}</td>
           <td class="mono">${vr}</td>
           <td class="mono">${a.msg_count}</td>
-          <td class="mono subtle">${a.age_sec.toFixed(0)}s</td>
+          <td class="mono subtle">${(a.age_sec || 0).toFixed(0)}s</td>
         `;
         tr.addEventListener("click", () => {
           state.selectedIcao = a.icao;
@@ -742,16 +1294,73 @@
 
       const card = document.getElementById("adsbSelectedCard");
       if (selObj) {
-        const posStr = selObj.lat != null ? `${selObj.lat.toFixed(4)}, ${selObj.lon.toFixed(4)}` : "Waiting for Even/Odd CPR fix";
-        card.textContent =
-          `${selObj.callsign || selObj.icao} (ICAO ${selObj.icao})  •  Alt: ${selObj.altitude_ft ?? "—"} ft  •  Spd: ${selObj.speed_kt ?? "—"} kt  •  Hdg: ${selObj.heading_deg ?? "—"}°  •  Pos: ${posStr}  •  RSSI: ${selObj.rssi_db} dB`;
+        const isEmg = isEmergencyAircraft(selObj);
+        const posStr = selObj.lat != null ? `${selObj.lat.toFixed(4)}, ${selObj.lon.toFixed(4)}` : "Waiting for CPR fix";
+        const distBrg = selObj.distance_nm != null
+          ? `${selObj.distance_nm.toFixed(1)} NM @ ${selObj.bearing_deg != null ? `${Math.round(selObj.bearing_deg)}°` : "—"}`
+          : "Set Home QTH";
+        const regCountry = [selObj.registration, selObj.airline, selObj.country].filter(Boolean).join(" • ");
+        const catLabel = selObj.category && selObj.category !== "unknown" ? selObj.category.toUpperCase() : "AIRCRAFT";
+        const sqBadge = selObj.squawk
+          ? `<span class="mono ${isEmg ? "adsb-squawk-emg" : ""}">SQK ${escapeHtml(selObj.squawk)}</span>`
+          : "";
+        card.innerHTML = `
+          <div class="adsb-sel-top">
+            <span class="adsb-sel-title">${escapeHtml(selObj.flag ? `${selObj.flag} ` : "")}${escapeHtml(selObj.callsign || selObj.icao)} <span class="mono subtle">(${escapeHtml(selObj.icao)})</span></span>
+            <span class="subtle">${escapeHtml(regCountry || catLabel)} ${sqBadge}</span>
+            <button id="selFollowBtn" class="btn btn-xs ${state.followIcao ? "active" : ""}">${state.followIcao ? "Following" : "Follow"}</button>
+          </div>
+          <div class="adsb-sel-meta mono">
+            <span>Alt: <strong>${selObj.altitude_ft != null ? `${selObj.altitude_ft.toLocaleString()} ft` : "—"}</strong></span>
+            <span>Spd: <strong>${selObj.speed_kt != null ? `${Math.round(selObj.speed_kt)} kt` : "—"}</strong></span>
+            <span>Hdg: <strong>${selObj.heading_deg != null ? `${Math.round(selObj.heading_deg)}°` : "—"}</strong></span>
+            <span>Dist: <strong>${escapeHtml(distBrg)}</strong></span>
+            <span>Pos: <strong>${escapeHtml(posStr)}</strong></span>
+            <span>RSSI: <strong>${selObj.rssi_db != null ? `${selObj.rssi_db} dB` : "—"}</strong></span>
+          </div>
+        `;
+        const selFollow = document.getElementById("selFollowBtn");
+        if (selFollow) {
+          selFollow.addEventListener("click", () => {
+            state.followIcao = !state.followIcao;
+            if (state.followIcao && state.adsbViewMode !== "map") {
+              setAdsbViewMode("map");
+            }
+            state.lastAdsbHash = "";
+            updateAdsbView(state.snap);
+          });
+        }
       } else {
         card.textContent =
           adsb.tracked_count > 0
-            ? "Click any aircraft on the radar scope or table to inspect flight telemetry."
+            ? "Click any aircraft on the radar scope, dark map, or table to inspect flight telemetry."
             : "1090.0 MHz ADS-B active — connect a VHF/UHF or 1090 MHz antenna (or switch to Demo simulator to test live flights).";
       }
     }
+  }
+
+  function setAdsbViewMode(mode) {
+    state.adsbViewMode = mode === "map" ? "map" : "ppi";
+    document.getElementById("adsbModePpiBtn").classList.toggle("active", state.adsbViewMode === "ppi");
+    document.getElementById("adsbModeMapBtn").classList.toggle("active", state.adsbViewMode === "map");
+    document.getElementById("mapOverlayControls").classList.toggle("hidden", state.adsbViewMode !== "map");
+    document.getElementById("adsbScopeTitle").textContent =
+      state.adsbViewMode === "map" ? "1090 MHz ADS-B Dark Aviation Map" : "1090 MHz ADS-B Air Traffic Radar";
+    const canvas = document.getElementById("radarCanvas");
+    canvas.classList.toggle("map-grab", state.adsbViewMode === "map");
+    canvas.classList.remove("map-grabbing");
+    if (state.snap && state.snap.adsb) drawAdsbCanvas(state.snap.adsb);
+  }
+
+  function updateAdsbSortHeaders() {
+    document.querySelectorAll(".adsb-data-table th.sortable").forEach((th) => {
+      const k = th.dataset.sort;
+      const base = th.dataset.label || th.textContent.replace(/\s*[▲▼]$/, "");
+      th.dataset.label = base;
+      const active = k === state.adsbSortKey;
+      th.classList.toggle("sort-active", active);
+      th.textContent = active ? `${base} ${state.adsbSortDir > 0 ? "▲" : "▼"}` : base;
+    });
   }
 
   // --- UI Population Helpers ---
@@ -1082,14 +1691,216 @@
     });
     document.getElementById("adsbRangeSelect").addEventListener("change", (e) => {
       state.adsbRangeNm = Number(e.target.value) || 100;
+      if (state.snap && state.snap.adsb) drawAdsbCanvas(state.snap.adsb);
     });
     document.getElementById("adsbGainSlider").addEventListener("input", (e) => {
       const g = Number(e.target.value);
       document.getElementById("adsbGainVal").textContent = `${(g / 10).toFixed(1)} dB`;
-      apiCmd("set_rf_gain", { auto: false, gain_tenth_db: g });
+      apiCmd("set_adsb_gain", { gain_tenth_db: g });
     });
-    document.getElementById("adsbClearBtn").addEventListener("click", () => apiCmd("clear_adsb"));
-    document.getElementById("radarCanvas").addEventListener("click", (e) => {
+    document.getElementById("adsbClearBtn").addEventListener("click", () => {
+      state.selectedIcao = null;
+      state.followIcao = false;
+      apiCmd("clear_adsb");
+    });
+
+    // ADS-B View Mode Toggle: PPI Radar vs Dark Map
+    document.getElementById("adsbModePpiBtn").addEventListener("click", () => setAdsbViewMode("ppi"));
+    document.getElementById("adsbModeMapBtn").addEventListener("click", () => setAdsbViewMode("map"));
+
+    // Home QTH Controls
+    document.getElementById("adsbQthToggleBtn").addEventListener("click", () => {
+      const form = document.getElementById("adsbQthForm");
+      const opening = form.classList.contains("hidden");
+      form.classList.toggle("hidden", !opening);
+      if (opening && state.snap) {
+        const lat = state.snap.home_lat;
+        const lon = state.snap.home_lon;
+        if (lat != null) document.getElementById("adsbQthLat").value = String(lat);
+        if (lon != null) document.getElementById("adsbQthLon").value = String(lon);
+        document.getElementById("adsbQthLat").focus();
+      }
+    });
+    document.getElementById("adsbQthSaveBtn").addEventListener("click", async () => {
+      const lat = Number(document.getElementById("adsbQthLat").value);
+      const lon = Number(document.getElementById("adsbQthLon").value);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        showToast("Enter valid Lat (-90..90) and Lon (-180..180)");
+        return;
+      }
+      const r = await apiCmd("set_home_location", { lat, lon });
+      if (r.ok) {
+        state.mapCenterLat = lat;
+        state.mapCenterLon = lon;
+        state.mapInitialized = true;
+        document.getElementById("adsbQthForm").classList.add("hidden");
+        showToast(`Home QTH saved (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
+      }
+    });
+    document.getElementById("adsbQthClearBtn").addEventListener("click", async () => {
+      await apiCmd("set_home_location", { lat: null, lon: null });
+      document.getElementById("adsbQthLat").value = "";
+      document.getElementById("adsbQthLon").value = "";
+      document.getElementById("adsbQthForm").classList.add("hidden");
+      showToast("Home QTH cleared");
+    });
+
+    // Emergency Squawk Track Button
+    document.getElementById("adsbEmergencyFocusBtn").addEventListener("click", () => {
+      if (!state.adsbEmergencyIcao) return;
+      state.selectedIcao = state.adsbEmergencyIcao;
+      state.followIcao = true;
+      setAdsbViewMode("map");
+      state.lastAdsbHash = "";
+      if (state.snap) updateAdsbView(state.snap);
+    });
+
+    // 1-Click Airband AM Crossover Bar
+    document.querySelectorAll(".airband-quick-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const freqHz = Number(btn.dataset.freq);
+        if (!freqHz) return;
+        const r = await apiCmd("tune_airband_quick", { freq_hz: freqHz });
+        if (state.audioEngine) {
+          state.audioEngine.flush();
+          state.audioEngine.start();
+        }
+        if (r.ok) {
+          showToast(`Airband AM: ${(freqHz / 1e6).toFixed(3)} MHz`);
+        }
+      });
+    });
+
+    // Dark Map Overlay Controls (Zoom, Center, Follow)
+    document.getElementById("mapZoomInBtn").addEventListener("click", () => {
+      state.mapZoom = Math.min(13, state.mapZoom + 1);
+      if (state.snap && state.snap.adsb) drawAdsbCanvas(state.snap.adsb);
+    });
+    document.getElementById("mapZoomOutBtn").addEventListener("click", () => {
+      state.mapZoom = Math.max(4, state.mapZoom - 1);
+      if (state.snap && state.snap.adsb) drawAdsbCanvas(state.snap.adsb);
+    });
+    document.getElementById("mapCenterBtn").addEventListener("click", () => {
+      state.followIcao = false;
+      const adsb = state.snap && state.snap.adsb;
+      const hLat = state.snap && state.snap.home_lat != null ? state.snap.home_lat : (adsb ? adsb.home_lat : null);
+      const hLon = state.snap && state.snap.home_lon != null ? state.snap.home_lon : (adsb ? adsb.home_lon : null);
+      if (hLat != null && hLon != null) {
+        state.mapCenterLat = hLat;
+        state.mapCenterLon = hLon;
+      } else if (adsb && adsb.aircraft) {
+        const pos = adsb.aircraft.filter((a) => a.lat != null && a.lon != null);
+        if (pos.length) {
+          state.mapCenterLat = pos.reduce((s, a) => s + a.lat, 0) / pos.length;
+          state.mapCenterLon = pos.reduce((s, a) => s + a.lon, 0) / pos.length;
+        }
+      }
+      if (adsb) drawAdsbCanvas(adsb);
+    });
+    document.getElementById("mapFollowBtn").addEventListener("click", () => {
+      if (!state.selectedIcao) {
+        showToast("Select an aircraft first to lock follow");
+        return;
+      }
+      state.followIcao = !state.followIcao;
+      state.lastAdsbHash = "";
+      if (state.snap) updateAdsbView(state.snap);
+    });
+
+    // Search, Sort, Export CSV/GeoJSON, SBS-1 :30003 Toggle
+    document.getElementById("adsbSearchInput").addEventListener("input", (e) => {
+      state.adsbSearch = e.target.value;
+      state.lastAdsbHash = "";
+      if (state.snap) updateAdsbView(state.snap);
+    });
+    document.querySelectorAll(".adsb-data-table th.sortable").forEach((th) => {
+      th.addEventListener("click", () => {
+        const k = th.dataset.sort;
+        if (state.adsbSortKey === k) {
+          state.adsbSortDir = -state.adsbSortDir;
+        } else {
+          state.adsbSortKey = k;
+          state.adsbSortDir = k === "flight" || k === "dist" || k === "age" ? 1 : -1;
+        }
+        updateAdsbSortHeaders();
+        state.lastAdsbHash = "";
+        if (state.snap) updateAdsbView(state.snap);
+      });
+    });
+    updateAdsbSortHeaders();
+
+    const triggerDownload = (filename, content, mime) => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    };
+    document.getElementById("adsbExportCsvBtn").addEventListener("click", async () => {
+      const r = await apiCmd("export_adsb", { format: "csv" });
+      if (r.ok && r.content != null) {
+        triggerDownload(r.filename || "sdrad_adsb.csv", r.content, "text/csv");
+        showToast(`Exported ${r.filename || "CSV"}`);
+      }
+    });
+    document.getElementById("adsbExportGeoBtn").addEventListener("click", async () => {
+      const r = await apiCmd("export_adsb", { format: "geojson" });
+      if (r.ok && r.content != null) {
+        triggerDownload(r.filename || "sdrad_adsb.geojson", r.content, "application/geo+json");
+        showToast(`Exported ${r.filename || "GeoJSON"}`);
+      }
+    });
+    document.getElementById("adsbSbsBtn").addEventListener("click", async () => {
+      const next = !(state.snap && state.snap.adsb_sbs_enabled);
+      const r = await apiCmd("set_sbs_enabled", { enabled: next });
+      if (r.ok) {
+        showToast(r.enabled ? `SBS-1 TCP server listening on localhost:${r.port || 30003}` : "SBS-1 TCP server stopped");
+      }
+    });
+
+    // Radar / Dark Map Canvas Interaction (Click-to-Select, Drag-to-Pan, Wheel-to-Zoom)
+    const radarCanvas = document.getElementById("radarCanvas");
+    radarCanvas.addEventListener("mousedown", (e) => {
+      if (state.adsbViewMode !== "map") return;
+      state.mapDragging = true;
+      state.mapDragMoved = false;
+      state.mapDragStartX = e.clientX;
+      state.mapDragStartY = e.clientY;
+      radarCanvas.classList.add("map-grabbing");
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!state.mapDragging || state.adsbViewMode !== "map") return;
+      const dx = e.clientX - state.mapDragStartX;
+      const dy = e.clientY - state.mapDragStartY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) state.mapDragMoved = true;
+      state.mapDragStartX = e.clientX;
+      state.mapDragStartY = e.clientY;
+      state.followIcao = false;
+      const z = Math.max(4, Math.min(13, Math.round(state.mapZoom)));
+      const cw = latLonToWorldPx(state.mapCenterLat, state.mapCenterLon, z);
+      const next = worldPxToLatLon(cw.x - dx, cw.y - dy, z);
+      state.mapCenterLat = next.lat;
+      state.mapCenterLon = next.lon;
+      state.mapInitialized = true;
+      if (state.snap && state.snap.adsb) drawAdsbCanvas(state.snap.adsb);
+    });
+    window.addEventListener("mouseup", () => {
+      if (state.mapDragging) {
+        state.mapDragging = false;
+        radarCanvas.classList.remove("map-grabbing");
+      }
+    });
+    radarCanvas.addEventListener("wheel", (e) => {
+      if (state.adsbViewMode !== "map") return;
+      e.preventDefault();
+      state.mapZoom = Math.max(4, Math.min(13, state.mapZoom + (e.deltaY < 0 ? 1 : -1)));
+      if (state.snap && state.snap.adsb) drawAdsbCanvas(state.snap.adsb);
+    }, { passive: false });
+    radarCanvas.addEventListener("click", (e) => {
+      if (state.mapDragMoved) {
+        state.mapDragMoved = false;
+        return;
+      }
       const r = e.target.getBoundingClientRect();
       const x = e.clientX - r.left;
       const y = e.clientY - r.top;
