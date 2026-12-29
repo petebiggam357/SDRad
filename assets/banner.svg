@@ -50,20 +50,20 @@
 
   <!-- Title & Subtitle -->
   <text x="256" y="138" font-family="Inter, Cantarell, Ubuntu, 'Segoe UI', sans-serif" font-size="56" font-weight="800" fill="#eaf0f6" letter-spacing="0.5">SDRad</text>
-  <text x="258" y="178" font-family="Inter, Cantarell, Ubuntu, 'Segoe UI', sans-serif" font-size="22" font-weight="500" fill="#95a7bc">Effortless tabletop-radio SDR receiver, world presets &amp; chatter scanner</text>
+  <text x="258" y="178" font-family="Inter, Cantarell, Ubuntu, 'Segoe UI', sans-serif" font-size="22" font-weight="500" fill="#95a7bc">Tabletop-radio SDR with FM Stereo + RDS, decoders, world presets &amp; scanner</text>
 
   <!-- Feature Pills -->
   <g font-family="'JetBrains Mono', 'Ubuntu Mono', monospace" font-size="13" font-weight="600">
     <rect x="256" y="206" width="166" height="32" rx="16" fill="#14293b" stroke="#38bdf8" stroke-width="1.2"/>
-    <text x="339" y="227" text-anchor="middle" fill="#bae6fd">Multi-SDR + Soapy</text>
+    <text x="339" y="227" text-anchor="middle" fill="#bae6fd">FM Stereo + RDS</text>
 
-    <rect x="434" y="206" width="154" height="32" rx="16" fill="#182738" stroke="#3b536e" stroke-width="1.2"/>
-    <text x="511" y="227" text-anchor="middle" fill="#dbe7f3">Normal Radio UX</text>
+    <rect x="434" y="206" width="174" height="32" rx="16" fill="#182738" stroke="#3b536e" stroke-width="1.2"/>
+    <text x="521" y="227" text-anchor="middle" fill="#dbe7f3">Multi-SDR + Soapy</text>
 
-    <rect x="600" y="206" width="162" height="32" rx="16" fill="#32230c" stroke="#f59e0b" stroke-width="1.2"/>
-    <text x="681" y="227" text-anchor="middle" fill="#fde68a">Chatter Scanner</text>
+    <rect x="620" y="206" width="176" height="32" rx="16" fill="#32230c" stroke="#f59e0b" stroke-width="1.2"/>
+    <text x="708" y="227" text-anchor="middle" fill="#fde68a">APRS / SAME / APT</text>
 
-    <rect x="774" y="206" width="174" height="32" rx="16" fill="#102b1d" stroke="#22c55e" stroke-width="1.2"/>
-    <text x="861" y="227" text-anchor="middle" fill="#bbf7d0">200+ World Presets</text>
+    <rect x="808" y="206" width="174" height="32" rx="16" fill="#102b1d" stroke="#22c55e" stroke-width="1.2"/>
+    <text x="895" y="227" text-anchor="middle" fill="#bbf7d0">210+ World Presets</text>
   </g>
 </svg>

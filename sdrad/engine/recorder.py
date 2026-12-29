@@ -56,7 +56,7 @@ class WavRecorder:
             freq_str = f"{freq_hz / 1e6:.4f}".replace(".", "p")
             path = self.output_dir / f"SDRad_{stamp}_{freq_str}MHz_{mode_str}.wav"
             wf = wave.open(str(path), "wb")
-            wf.setnchannels(1)
+            wf.setnchannels(2)
             wf.setsampwidth(2)
             wf.setframerate(self.sample_rate)
             self._wf = wf
@@ -70,7 +70,14 @@ class WavRecorder:
         with self._lock:
             if self._wf is None:
                 return
-            pcm = np.clip(audio_f32 * 32767.0, -32768.0, 32767.0).astype("<i2")
+            arr = np.asarray(audio_f32, dtype=np.float32)
+            if arr.ndim == 1:
+                arr = np.column_stack((arr, arr))
+            elif arr.ndim == 2 and arr.shape[1] == 1:
+                arr = np.repeat(arr, 2, axis=1)
+            else:
+                arr = arr[:, :2]
+            pcm = np.clip(arr * 32767.0, -32768.0, 32767.0).astype("<i2")
             self._wf.writeframes(pcm.tobytes())
             self.samples_written += len(pcm)
 

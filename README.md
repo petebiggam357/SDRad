@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.0.1--alpha-38bdf8?style=for-the-badge" alt="Version 0.0.1-alpha" /></a>
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-22%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
-  <img src="https://img.shields.io/badge/platform-Linux%20(PyQt6)-1c2635?style=for-the-badge" alt="Linux PyQt6" />
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-32%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Win%20%7C%20macOS-1c2635?style=for-the-badge" alt="Cross-Platform PyQt6" />
   <img src="https://img.shields.io/badge/SDR-RTL--SDR%20%7C%20SoapySDR%20%7C%20rtl__tcp-f59e0b?style=for-the-badge" alt="Multi-SDR Support" />
   <img src="https://img.shields.io/badge/presets-7%20World%20Regions%20%2B%20HF%2FSat-38bdf8?style=for-the-badge" alt="World Presets" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748b?style=for-the-badge" alt="MIT License" /></a>
@@ -13,23 +13,23 @@
 
 <p align="center">
   <strong>Plug in any SDR, pick your region, type a channel or hit Scan for Chatter, and listen like a normal radio.</strong><br/>
-  Nooelec &amp; RTL-SDR Blog • HackRF / Airspy / SDRplay / LimeSDR / bladeRF / PlutoSDR / USRP (SoapySDR) • Network <code>rtl_tcp</code> • 210+ International Presets
+  Nooelec &amp; RTL-SDR Blog • HackRF / Airspy / SDRplay / LimeSDR / bladeRF / PlutoSDR / USRP (SoapySDR) • FM Stereo + RDS • APRS / SAME / APT • 210+ World Presets
 </p>
 
 ---
 
 ## Interface Preview
 
-**Live Spectrum, Phosphor Waterfall & Active Chatter Scanner** (captured live on a Nooelec/RTL-SDR `R820T` locked onto FM 88.1 MHz):
+**Live FM Stereo + Real Over-the-Air RDS Decoding** (`KWAV-FM 96.9 MHz`, `S9+10`, `SNR +30.5 dB`, `Adult Hits • Christmas KWAV` decoded live on a Nooelec/RTL-SDR `R820T`):
 
 <p align="center">
-  <img src="assets/screenshot-main.png" width="100%" alt="SDRad live RTL-SDR reception, S-meter, AF output bar, FFT spectrum, phosphor waterfall, and active Chatter Scanner" />
+  <img src="assets/screenshot-main.png" width="100%" alt="SDRad live RTL-SDR reception showing FM Stereo, RDS station name and RadioText, S-meter, AF output bar, FFT spectrum, and waterfall" />
 </p>
 
-**Multi-SDR Selector, Region Switcher & 210+ World Presets Browser:**
+**Multi-SDR Selector, World Presets & Live Digital Decoder Tab** (APRS/ISS, NOAA SAME, CTCSS Tone Squelch, & 137 MHz APT image view):
 
 <p align="center">
-  <img src="assets/screenshot-world.png" width="100%" alt="SDRad World Presets browser showing international PMR446, European FM, and Demo RF Signal Generator" />
+  <img src="assets/screenshot-world.png" width="100%" alt="SDRad World Presets browser and Live Decoder tab showing APRS, NOAA SAME alerts, CTCSS tone squelch, and APT weather satellite panel" />
 </p>
 
 ---
@@ -43,7 +43,10 @@
 | **Chatter Scanning** | Manual clicking across spectrum | Wideband `~1.4 MHz` FFT hops, **Hang Time**, **Hold**, **Next >>**, & **Lockout** |
 | **Channel Lists** | DIY bookmarks or Google searches | Built-in regional directories (**FM, WX, Air, Walkie, Marine, Ham, Rail, CB, Sat, HF**) |
 | **International Use** | Manual FM range & de-emphasis edits | One-click **7 World Regions** (`50/75 µs`, Japan Wide-FM, PMR446, AU UHF CB 80ch) |
-| **Audio Path** | Variable resample glitches | Exact `48 kHz` integer decimation (`1.92 / 1.152 MSps`) with stateful SOS filters |
+| **Audio Path** | Variable resample glitches | Exact `48 kHz` stereo integer decimation, **FM Stereo + RDS**, & **Voice Clarity NR** |
+| **Missed Chatter** | Lost forever if `Rec` was off | Rolling **30s Timeshift** (`↺ Replay 10s` & `Save 15s` WAV clip) |
+| **Digital Modes** | Virtual audio cables + CLI tools | Built-in **CTCSS**, **APRS/ISS**, **NOAA SAME**, & **137 MHz APT** decoders |
+| **Frequency Lists** | Manual entry | One-click **CHIRP `.csv` & `.json` Import/Export** + sample packs |
 | **Multi-SDR Switching** | Restart or re-bind streams | Live top-bar dropdown across **RTL-SDR**, **SoapySDR**, **`rtl_tcp`**, & **Demo** |
 
 ---
@@ -95,7 +98,7 @@ sudo apt-get install -y python3-numpy python3-scipy python3-pyqt6 librtlsdr2 lib
 ### 2. Clone & Launch
 
 ```bash
-git clone https://github.com/<your-username>/SDRad.git
+git clone https://github.com/petebiggam357/SDRad.git
 cd SDRad
 ./sdrad-launcher
 ```
@@ -169,6 +172,8 @@ Press `/` (or `Ctrl+L`) and type naturally:
 | `N` | Jump to **Next Active Station** (round-robin, no lockout) |
 | `Space` | Toggle **Hold** while scanning (or **Mute** while listening) |
 | `L` | **Lockout** current noisy/continuous frequency |
+| `R` | **↺ Replay last 10 seconds** from rolling 30s buffer |
+| `V` | Toggle **Voice Clarity / NR** (noise blanker + spectral denoiser) |
 | `M` | Mute / Unmute audio |
 | `Alt+1` – `Alt+9` | Jump to Saved Presets 1–9 |
 
@@ -180,16 +185,20 @@ Press `/` (or `Ctrl+L`) and type naturally:
 SDRad/
 ├── sdrad/
 │   ├── international.py       # 7 world regions, regional channel tables & 210+ global presets
+│   ├── chirp_io.py            # CHIRP .csv & SDRad .json preset import/export
 │   ├── bands.py               # Region-aware band builder & universal Quick-Tune parser
 │   ├── presets.py             # JSON persistence (~/.config/sdrad/settings.json)
 │   ├── main.py                # CLI entrypoint (--sdr, --region, --band, --freq, --scan, --simple)
 │   ├── engine/
-│   │   ├── hardware.py        # Native librtlsdr.so.2 async driver + unified SDR discovery & factory
+│   │   ├── hardware.py        # Native librtlsdr async driver + cross-platform loader + SDR factory
 │   │   ├── soapy_driver.py    # Zero-pip ctypes libSoapySDR CF32 driver (HackRF, Airspy, SDRplay, etc.)
 │   │   ├── rtltcp_driver.py   # Pure-Python rtl_tcp://host:port network SDR client
+│   │   ├── rds_stereo.py      # 19 kHz pilot-locked FM Stereo + 57 kHz RDS/RBDS (PI/PS/RT/PTY)
+│   │   ├── timeshift.py       # 30s Replay/Clip ring buffer, impulse blanker & Wiener voice denoiser
+│   │   ├── decoders.py        # CTCSS detector, AFSK1200 APRS, NOAA SAME alerts & 137 MHz APT image
 │   │   ├── dsp.py             # Exact 48 kHz integer decimation, WFM/NFM/AM/USB/LSB/CW, Welch FFT
-│   │   ├── audio.py           # Low-latency ctypes libpulse-simple.so.0 (PipeWire/PulseAudio) sink
-│   │   ├── recorder.py        # Thread-safe 48 kHz 16-bit WAV audio recorder (manual + auto-chatter)
+│   │   ├── audio.py           # Cross-platform stereo audio (PipeWire/Pulse/PortAudio/sounddevice)
+│   │   ├── recorder.py        # Thread-safe 48 kHz 16-bit stereo WAV recorder
 │   │   ├── scanner.py         # Wideband FFT Chatter Scanner, anti-skirt check & round-robin Next
 │   │   └── controller.py      # Thread-safe RadioController orchestrating all subsystems
 │   └── ui/
@@ -197,19 +206,22 @@ SDRad/
 │       ├── smeter_widget.py   # Custom QPainter S-Meter, squelch badge & live AF level bar
 │       ├── dial_widget.py     # Tactile analog Rotary Tuning Knob
 │       ├── spectrum_widget.py # Interactive Band Scale + 60 FPS Spectrum & Phosphor Waterfall
-│       └── main_window.py     # Tabletop Radio Faceplate, Multi-SDR/Region controls & World Browser
-├── assets/                    # Hero banner SVG, app icon SVG & product screenshots
+│       └── main_window.py     # Tabletop Radio Faceplate, Multi-SDR/Region, World & Live Decoder
+├── presets/                   # Ready-to-import CHIRP CSV packs (Airband, Marine, Space/ISS)
+├── assets/                    # Hero banner SVG, app icon SVG & live product screenshots
 ├── scripts/install-desktop.sh # Portable Linux desktop launcher installer
 ├── udev/99-sdrad-rtlsdr.rules # Non-root RTL-SDR USB permissions rules
-├── .github/workflows/ci.yml   # Headless Ubuntu 24.04 pytest CI workflow
-└── tests/                     # 22 unit, DSP, scanner, multi-SDR, loopback & offscreen UI tests
+├── .github/workflows/
+│   ├── ci.yml                 # Headless Ubuntu 24.04 pytest CI workflow
+│   └── build-packages.yml     # Manual cross-platform PyInstaller build workflow (Linux/Win/macOS)
+└── tests/                     # 32 unit, DSP, RDS, decoder, CHIRP, multi-SDR & UI tests
 ```
 
 ---
 
 ## Verification & Tests
 
-Run the full automated test suite (22 tests covering Quick-Tune parser, international regions & preset tables, multi-SDR discovery & `rtl_tcp` loopback streaming, all 6 demodulators including exact `48 kHz` integer decimation, Chatter Scanner anti-skirt filtering & round-robin `Next >>`, live RTL-SDR async streaming & retuning, and offscreen PyQt6 UI verification):
+Run the full automated test suite (32 tests covering FM Stereo + RDS CRC-10/PS/RT, CTCSS, APRS/ISS AFSK1200, NOAA SAME alerts, 137 MHz APT image decoding, 30s Timeshift Replay, Voice Clarity NR, CHIRP `.csv` import/export, international regions, multi-SDR discovery & `rtl_tcp`, live RTL-SDR async streaming, and offscreen PyQt6 UI verification):
 
 ```bash
 QT_QPA_PLATFORM=offscreen PYTHONPATH=. pytest -v

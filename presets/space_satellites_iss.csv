@@ -1,0 +1,8 @@
+Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment
+0,ISS Voice & SSTV,145.800000,,0.000000,,88.5,88.5,023,NN,FM,12.50,,International Space Station downlink
+1,ISS APRS Packet,145.825000,,0.000000,,88.5,88.5,023,NN,FM,12.50,,1200 baud AX.25 digipeater
+2,ISS UHF Crossband,437.800000,,0.000000,,88.5,88.5,023,NN,FM,12.50,,ISS UHF repeater downlink
+3,NOAA APT 137.1,137.100000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Weather satellite APT imaging
+4,NOAA APT 137.62,137.620000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Weather satellite APT imaging
+5,METEOR LRPT 137.9125,137.912500,,0.000000,,88.5,88.5,023,NN,FM,25.00,,METEOR weather satellite
+6,Radiosonde 403 MHz,403.000000,,0.000000,,88.5,88.5,023,NN,FM,12.50,,Weather balloon telemetry

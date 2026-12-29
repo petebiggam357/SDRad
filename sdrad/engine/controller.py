@@ -19,7 +19,9 @@ from sdrad.bands import (
     infer_mode_for_freq,
     parse_quick_tune,
 )
+from sdrad.chirp_io import export_presets_chirp_csv, export_presets_json, import_presets_file
 from sdrad.engine.audio import AudioSink
+from sdrad.engine.decoders import DecodedMessage
 from sdrad.engine.dsp import AUDIO_SAMPLE_RATE, DspPipeline, DspTelemetry
 from sdrad.engine.hardware import (
     BaseRFSource,
@@ -31,6 +33,7 @@ from sdrad.engine.hardware import (
 )
 from sdrad.international import REGIONS_BY_ID, get_region, get_starter_presets_for_region
 from sdrad.engine.recorder import WavRecorder
+from sdrad.engine.timeshift import TimeshiftBuffer
 from sdrad.engine.scanner import (
     ChatterEvent,
     ChatterScanner,
@@ -64,6 +67,11 @@ class RadioSnapshot:
     squelch_snr_db: float
     is_recording: bool
     recording_sec: float
+    is_replaying: bool
+    replay_remaining_sec: float
+    stereo_fm: bool
+    noise_reduction: bool
+    ctcss_squelch_hz: float
     scanner_state: ScanState
     scanner_status: str
     device_label: str
@@ -122,9 +130,14 @@ class RadioController:
             bandwidth_hz=self.bandwidth_hz,
             squelch_threshold_db=self.settings.squelch_snr_db,
             volume=self.settings.volume,
+            stereo_fm=self.settings.stereo_fm,
+            noise_reduction=self.settings.noise_reduction,
+            ctcss_squelch_hz=self.settings.ctcss_squelch_hz,
         )
-        self.audio = AudioSink(sample_rate=AUDIO_SAMPLE_RATE)
+        self.audio = AudioSink(sample_rate=AUDIO_SAMPLE_RATE, channels=2)
         self.recorder = WavRecorder(sample_rate=AUDIO_SAMPLE_RATE)
+        self.timeshift = TimeshiftBuffer(sample_rate=AUDIO_SAMPLE_RATE, max_seconds=30.0)
+        self.decoded_messages: list[DecodedMessage] = []
         self.scanner = ChatterScanner(
             threshold_db=max(2.0, self.settings.squelch_snr_db),
             hang_time_sec=self.settings.hang_time_sec,
@@ -459,6 +472,69 @@ class RadioController:
         with self._lock:
             self.settings.auto_record_chatter = bool(enabled)
 
+    def set_stereo_fm(self, enabled: bool) -> None:
+        with self._lock:
+            self.settings.stereo_fm = bool(enabled)
+            self.dsp.configure(stereo_fm=self.settings.stereo_fm)
+
+    def set_noise_reduction(self, enabled: bool) -> None:
+        with self._lock:
+            self.settings.noise_reduction = bool(enabled)
+            self.dsp.configure(noise_reduction=self.settings.noise_reduction)
+
+    def set_ctcss_squelch(self, tone_hz: float) -> None:
+        with self._lock:
+            self.settings.ctcss_squelch_hz = max(0.0, float(tone_hz))
+            self.dsp.configure(ctcss_squelch_hz=self.settings.ctcss_squelch_hz)
+
+    def replay_last_10s(self) -> bool:
+        with self._lock:
+            ok = self.timeshift.start_replay(10.0)
+            if ok:
+                self.audio.flush()
+            return ok
+
+    def stop_replay(self) -> None:
+        with self._lock:
+            self.timeshift.stop_replay()
+            self.audio.flush()
+
+    def save_recent_clip(self, seconds: float = 15.0) -> Optional[Path]:
+        with self._lock:
+            from datetime import datetime
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            freq_str = f"{self.freq_hz / 1e6:.4f}".replace(".", "p")
+            out_path = self.recorder.output_dir / f"SDRad_Clip_{stamp}_{freq_str}MHz.wav"
+            return self.timeshift.export_recent_wav(out_path, seconds=seconds)
+
+    def import_presets(self, path: Path) -> int:
+        imported = import_presets_file(path)
+        if not imported:
+            return 0
+        with self._lock:
+            added = 0
+            for p in imported:
+                if any(abs(ex.freq_hz - p.freq_hz) <= 1_000 for ex in self.settings.presets):
+                    continue
+                self.settings.presets.append(p)
+                added += 1
+            self.save_settings()
+            return added
+
+    def export_presets(self, path: Path) -> None:
+        with self._lock:
+            if path.suffix.lower() == ".json":
+                export_presets_json(self.settings.presets, path)
+            else:
+                export_presets_chirp_csv(self.settings.presets, path)
+
+    def clear_decoded_messages(self) -> None:
+        with self._lock:
+            self.decoded_messages.clear()
+            self.dsp.aprs.messages.clear()
+            self.dsp.same.messages.clear()
+            self.dsp.apt.reset()
+
     def toggle_recording(self) -> Optional[Path]:
         with self._lock:
             if self.recorder.is_recording:
@@ -662,9 +738,25 @@ class RadioController:
             )
             self._latest_telemetry = telemetry
 
-            # Feed audio sink & optional WAV recorder
+            # Record decoded digital messages (APRS / NOAA SAME)
+            if telemetry.new_messages:
+                for m in telemetry.new_messages:
+                    self.decoded_messages.insert(0, m)
+                if len(self.decoded_messages) > 80:
+                    del self.decoded_messages[80:]
+
+            # Push live audio to 30s timeshift ring buffer, playback replay if active
             if len(audio_48k) > 0:
-                self.audio.write(audio_48k)
+                if not self.timeshift.is_replaying:
+                    if telemetry.squelch_open or self.mode == DemodMode.WFM:
+                        self.timeshift.push_live(audio_48k)
+                    self.audio.write(audio_48k)
+                else:
+                    rep = self.timeshift.pop_replay(len(audio_48k))
+                    if rep is not None and len(rep) > 0:
+                        self.audio.write(rep)
+                    else:
+                        self.audio.write(audio_48k)
                 if self.recorder.is_recording:
                     self.recorder.write(audio_48k)
 
@@ -716,6 +808,11 @@ class RadioController:
                 squelch_snr_db=self.settings.squelch_snr_db,
                 is_recording=self.recorder.is_recording,
                 recording_sec=self.recorder.duration_sec,
+                is_replaying=self.timeshift.is_replaying,
+                replay_remaining_sec=self.timeshift.replay_remaining_sec,
+                stereo_fm=self.settings.stereo_fm,
+                noise_reduction=self.settings.noise_reduction,
+                ctcss_squelch_hz=self.settings.ctcss_squelch_hz,
                 scanner_state=self.scanner.state,
                 scanner_status=self.scanner.status_text,
                 device_label=self.device_label,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import queue
 import threading
 import time
@@ -19,7 +20,10 @@ _SOAPY_LIB_CANDIDATES = (
     "libSoapySDR.so.0.7",
     "libSoapySDR.so",
     "libSoapySDR.dylib",
+    "/opt/homebrew/lib/libSoapySDR.dylib",
+    "/usr/local/lib/libSoapySDR.dylib",
     "SoapySDR.dll",
+    "libSoapySDR.dll",
 )
 
 _FRIENDLY_DRIVER_NAMES = {
@@ -60,7 +64,11 @@ class _SoapyLib:
 
     def __init__(self) -> None:
         self.lib: Optional[ctypes.CDLL] = None
-        for name in _SOAPY_LIB_CANDIDATES:
+        candidates = list(_SOAPY_LIB_CANDIDATES)
+        found = ctypes.util.find_library("SoapySDR")
+        if found:
+            candidates.insert(0, found)
+        for name in candidates:
             try:
                 self.lib = ctypes.CDLL(name)
                 break

@@ -1,8 +1,9 @@
-"""Low-latency Linux audio output: direct ctypes libpulse-simple.so.0 with safe fallbacks."""
+"""Cross-platform stereo 48 kHz audio output: PipeWire/PulseAudio -> PortAudio -> sounddevice -> pw-play -> Null."""
 
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import os
 from pathlib import Path
 import queue
@@ -16,6 +17,7 @@ import numpy as np
 
 PA_STREAM_PLAYBACK = 1
 PA_SAMPLE_FLOAT32LE = 5
+PORTAUDIO_FLOAT32 = 0x00000001
 
 
 class _PaSampleSpec(ctypes.Structure):
@@ -36,11 +38,33 @@ class _PaBufferAttr(ctypes.Structure):
     ]
 
 
-class AudioSink:
-    """Thread-safe 48 kHz mono float32 audio sink (PulseAudio/PipeWire -> pw-play -> Null)."""
+def _load_portaudio() -> Optional[ctypes.CDLL]:
+    candidates = [
+        "libportaudio.so.2",
+        "libportaudio.so",
+        "libportaudio.dylib",
+        "/opt/homebrew/lib/libportaudio.dylib",
+        "/usr/local/lib/libportaudio.dylib",
+        "portaudio.dll",
+        "libportaudio-2.dll",
+    ]
+    found = ctypes.util.find_library("portaudio")
+    if found:
+        candidates.insert(0, found)
+    for name in candidates:
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
 
-    def __init__(self, sample_rate: int = 48_000) -> None:
+
+class AudioSink:
+    """Thread-safe 48 kHz stereo float32 audio sink (auto-expands mono input)."""
+
+    def __init__(self, sample_rate: int = 48_000, channels: int = 2) -> None:
         self.sample_rate = int(sample_rate)
+        self.channels = 2 if channels >= 2 else 1
         self.backend_name: str = "Null (Silent)"
         self._queue: queue.Queue[Optional[np.ndarray]] = queue.Queue(maxsize=24)
         self._running = False
@@ -48,6 +72,9 @@ class AudioSink:
 
         self._pa_lib: Optional[ctypes.CDLL] = None
         self._pa_handle: Optional[ctypes.c_void_p] = None
+        self._portaudio_lib: Optional[ctypes.CDLL] = None
+        self._portaudio_stream: Optional[ctypes.c_void_p] = None
+        self._sd_stream = None
         self._proc: Optional[subprocess.Popen] = None
 
     def start(self) -> None:
@@ -71,23 +98,29 @@ class AudioSink:
         self._close_backend()
 
     def flush(self) -> None:
-        """Drop queued stale audio frames on retune so new station audio starts instantly."""
         while True:
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
 
+    def _normalize_stereo(self, samples: np.ndarray) -> np.ndarray:
+        arr = np.asarray(samples, dtype=np.float32)
+        if arr.ndim == 1:
+            return np.ascontiguousarray(np.column_stack((arr, arr)), dtype=np.float32)
+        if arr.ndim == 2 and arr.shape[1] == 1:
+            return np.ascontiguousarray(np.repeat(arr, 2, axis=1), dtype=np.float32)
+        return np.ascontiguousarray(arr[:, :2], dtype=np.float32)
+
     def write(self, samples: np.ndarray) -> None:
         if not self._running or len(samples) == 0:
             return
         if self.backend_name.startswith("Null"):
             return
-        buf = np.ascontiguousarray(samples, dtype=np.float32)
+        buf = self._normalize_stereo(samples)
         try:
             self._queue.put_nowait(buf)
         except queue.Full:
-            # Drop oldest audio frame to maintain low latency
             try:
                 self._queue.get_nowait()
                 self._queue.put_nowait(buf)
@@ -95,6 +128,8 @@ class AudioSink:
                 pass
 
     def _has_desktop_audio_socket(self) -> bool:
+        if os.name == "nt":
+            return True
         rt = os.environ.get("XDG_RUNTIME_DIR")
         if rt:
             p = Path(rt)
@@ -102,16 +137,24 @@ class AudioSink:
                 return True
         if os.environ.get("PULSE_SERVER"):
             return True
+        # macOS CoreAudio is available without XDG_RUNTIME_DIR
+        if os.uname().sysname == "Darwin":
+            return True
         return False
 
     def _open_backend(self) -> None:
-        # 1. Try direct libpulse-simple.so.0 (works natively with PipeWire & PulseAudio)
-        if self._has_desktop_audio_socket():
-            if self._try_open_pulse_simple():
-                return
-            if self._try_open_pw_play():
-                return
-        self.backend_name = "Null (Headless/No Audio Socket)"
+        if not self._has_desktop_audio_socket():
+            self.backend_name = "Null (Headless/No Audio Socket)"
+            return
+        if os.name != "nt" and self._try_open_pulse_simple():
+            return
+        if self._try_open_portaudio():
+            return
+        if self._try_open_sounddevice():
+            return
+        if self._try_open_pw_play():
+            return
+        self.backend_name = "Null (No Audio Backend)"
 
     def _try_open_pulse_simple(self) -> bool:
         try:
@@ -120,59 +163,83 @@ class AudioSink:
             return False
 
         lib.pa_simple_new.argtypes = [
-            ctypes.c_char_p,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_char_p,
-            ctypes.POINTER(_PaSampleSpec),
-            ctypes.c_void_p,
-            ctypes.POINTER(_PaBufferAttr),
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.POINTER(_PaSampleSpec), ctypes.c_void_p, ctypes.POINTER(_PaBufferAttr),
             ctypes.POINTER(ctypes.c_int),
         ]
         lib.pa_simple_new.restype = ctypes.c_void_p
-
-        lib.pa_simple_write.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_int),
-        ]
+        lib.pa_simple_write.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int)]
         lib.pa_simple_write.restype = ctypes.c_int
-
         lib.pa_simple_free.argtypes = [ctypes.c_void_p]
         lib.pa_simple_free.restype = None
 
-        ss = _PaSampleSpec(PA_SAMPLE_FLOAT32LE, self.sample_rate, 1)
-        # ~60 ms target buffer with 15 ms prebuf prevents PipeWire/PulseAudio underrun stutter
-        bytes_60ms = int(self.sample_rate * 0.060) * 4
-        bytes_15ms = int(self.sample_rate * 0.015) * 4
-        bytes_10ms = int(self.sample_rate * 0.010) * 4
-        attr = _PaBufferAttr(
-            maxlength=bytes_60ms * 4,
-            tlength=bytes_60ms,
-            prebuf=bytes_15ms,
-            minreq=bytes_10ms,
-            fragsize=0xFFFFFFFF,
-        )
+        ss = _PaSampleSpec(PA_SAMPLE_FLOAT32LE, self.sample_rate, 2)
+        bytes_per_frame = 2 * 4
+        bytes_60ms = int(self.sample_rate * 0.060) * bytes_per_frame
+        bytes_15ms = int(self.sample_rate * 0.015) * bytes_per_frame
+        bytes_10ms = int(self.sample_rate * 0.010) * bytes_per_frame
+        attr = _PaBufferAttr(bytes_60ms * 4, bytes_60ms, bytes_15ms, bytes_10ms, 0xFFFFFFFF)
         err = ctypes.c_int(0)
         handle = lib.pa_simple_new(
-            None,
-            b"SDRad",
-            PA_STREAM_PLAYBACK,
-            None,
-            b"Radio Audio",
-            ctypes.byref(ss),
-            None,
-            ctypes.byref(attr),
-            ctypes.byref(err),
+            None, b"SDRad", PA_STREAM_PLAYBACK, None, b"Radio Audio",
+            ctypes.byref(ss), None, ctypes.byref(attr), ctypes.byref(err),
         )
         if not handle:
             return False
         self._pa_lib = lib
         self._pa_handle = ctypes.c_void_p(handle)
-        self.backend_name = "PipeWire / PulseAudio"
+        self.backend_name = "PipeWire / PulseAudio (Stereo)"
         return True
+
+    def _try_open_portaudio(self) -> bool:
+        pa = _load_portaudio()
+        if pa is None:
+            return False
+        try:
+            pa.Pa_Initialize.restype = ctypes.c_int
+            pa.Pa_Terminate.restype = ctypes.c_int
+            pa.Pa_OpenDefaultStream.argtypes = [
+                ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_int,
+                ctypes.c_ulong, ctypes.c_double, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            pa.Pa_OpenDefaultStream.restype = ctypes.c_int
+            pa.Pa_StartStream.argtypes = [ctypes.c_void_p]
+            pa.Pa_StartStream.restype = ctypes.c_int
+            pa.Pa_StopStream.argtypes = [ctypes.c_void_p]
+            pa.Pa_CloseStream.argtypes = [ctypes.c_void_p]
+            pa.Pa_WriteStream.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+            pa.Pa_WriteStream.restype = ctypes.c_int
+
+            if pa.Pa_Initialize() != 0:
+                return False
+            stream = ctypes.c_void_p(None)
+            rc = pa.Pa_OpenDefaultStream(
+                ctypes.byref(stream), 0, 2, PORTAUDIO_FLOAT32, float(self.sample_rate), 1024, None, None
+            )
+            if rc != 0 or not stream.value:
+                pa.Pa_Terminate()
+                return False
+            if pa.Pa_StartStream(stream) != 0:
+                pa.Pa_CloseStream(stream)
+                pa.Pa_Terminate()
+                return False
+            self._portaudio_lib = pa
+            self._portaudio_stream = stream
+            self.backend_name = "PortAudio (Stereo)"
+            return True
+        except Exception:
+            return False
+
+    def _try_open_sounddevice(self) -> bool:
+        try:
+            import sounddevice as sd  # type: ignore[import-not-found]
+            st = sd.OutputStream(samplerate=self.sample_rate, channels=2, dtype="float32")
+            st.start()
+            self._sd_stream = st
+            self.backend_name = "sounddevice (Stereo)"
+            return True
+        except Exception:
+            return False
 
     def _try_open_pw_play(self) -> bool:
         pw_bin = shutil.which("pw-play")
@@ -180,19 +247,10 @@ class AudioSink:
             return False
         try:
             self._proc = subprocess.Popen(
-                [
-                    pw_bin,
-                    "--raw",
-                    "--format", "f32",
-                    "--rate", str(self.sample_rate),
-                    "--channels", "1",
-                    "-",
-                ],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                [pw_bin, "--raw", "--format", "f32", "--rate", str(self.sample_rate), "--channels", "2", "-"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            self.backend_name = "pw-play"
+            self.backend_name = "pw-play (Stereo)"
             return True
         except OSError:
             self._proc = None
@@ -205,6 +263,21 @@ class AudioSink:
             except Exception:
                 pass
             self._pa_handle = None
+        if self._portaudio_lib is not None and self._portaudio_stream is not None and self._portaudio_stream.value:
+            try:
+                self._portaudio_lib.Pa_StopStream(self._portaudio_stream)
+                self._portaudio_lib.Pa_CloseStream(self._portaudio_stream)
+                self._portaudio_lib.Pa_Terminate()
+            except Exception:
+                pass
+            self._portaudio_stream = None
+        if self._sd_stream is not None:
+            try:
+                self._sd_stream.stop()
+                self._sd_stream.close()
+            except Exception:
+                pass
+            self._sd_stream = None
         if self._proc is not None:
             try:
                 if self._proc.stdin:
@@ -225,14 +298,19 @@ class AudioSink:
             if buf is None:
                 break
             if self._pa_lib is not None and self._pa_handle is not None and self._pa_handle.value:
-                rc = self._pa_lib.pa_simple_write(
-                    self._pa_handle,
-                    buf.ctypes.data,
-                    buf.nbytes,
-                    ctypes.byref(err),
-                )
+                rc = self._pa_lib.pa_simple_write(self._pa_handle, buf.ctypes.data, buf.nbytes, ctypes.byref(err))
                 if rc < 0:
-                    # Audio server restarted; switch cleanly to null without crashing
+                    self._close_backend()
+                    self.backend_name = "Null (Audio Disconnected)"
+            elif self._portaudio_lib is not None and self._portaudio_stream is not None and self._portaudio_stream.value:
+                rc = self._portaudio_lib.Pa_WriteStream(self._portaudio_stream, buf.ctypes.data, len(buf))
+                if rc < 0:
+                    self._close_backend()
+                    self.backend_name = "Null (Audio Disconnected)"
+            elif self._sd_stream is not None:
+                try:
+                    self._sd_stream.write(buf)
+                except Exception:
                     self._close_backend()
                     self.backend_name = "Null (Audio Disconnected)"
             elif self._proc is not None and self._proc.stdin is not None:

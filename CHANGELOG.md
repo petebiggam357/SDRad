@@ -24,5 +24,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   - Anti-sideband-skirt prominence check, configurable **Hang Time**, **Hold** (`Space`), **Next >>** (`N`, round-robin without lockout), **Lockout** (`L`), and clickable Chatter History log.
 - **7 World Regions & 210+ International Presets** (`sdrad/international.py`):
   - **Americas (US / CA)**, **Europe & UK** (`PMR446`, `Freenet`, `UK FM CB`, `VOLMET`), **Japan** (`76–95 MHz` Wide-FM, `Tokushou 422 MHz`, `JARL`), **Australia & NZ** (exact 80-channel `UHF CB`), **Latin America & Brazil**, **Asia-Pacific** (`409 MHz`, `Korea FRS`), **Space / Satellites** (`ISS`, `NOAA/METEOR APT`, radiosondes), and **Worldwide HF / Time** (`WWV`, `CHU`, `2182 kHz`, `FT8`, `10m/11m DX`).
+- **FM Stereo + Live 57 kHz RDS / RBDS Decoder** (`sdrad/engine/rds_stereo.py`):
+  - `19 kHz` pilot-locked coherent `38 kHz` FM Stereo decoding with weak-signal mono blend.
+  - Real-time `57 kHz` RDS/RBDS CRC-10 decoder extracting `PI` / US `K`/`W` callsigns, `PS` Station Name, `PTY` genre, and `RadioText` (verified live over-the-air on `KWAV-FM 96.9`, `KPIG 107.5`, and `K-LOVE 88.9`).
+- **30s Instant Chatter Replay & Voice Clarity Noise Reduction** (`sdrad/engine/timeshift.py`):
+  - Rolling 30-second stereo ring buffer (`↺ Replay 10s` shortcut `R` + `Save 15s` WAV clip export).
+  - Vectorized RF impulse noise blanker + overlap-add Wiener spectral voice denoiser (`NR` toggle, shortcut `V`).
+- **Built-In Digital Decoders & CTCSS Tone Squelch** (`sdrad/engine/decoders.py`):
+  - Sub-audible EIA CTCSS (`67.0–254.1 Hz`) tone detector & optional tone squelch.
+  - Zero-setup Bell 202 AFSK1200 AX.25 **APRS / ISS** packet decoder, **NOAA SAME** alert header decoder, and **137 MHz NOAA APT** weather satellite line image decoder with PNG export.
+- **CHIRP `.csv` Import/Export & Sample Packs** (`sdrad/chirp_io.py`, `presets/*.csv`):
+  - One-click import/export for standard CHIRP `.csv` and SDRad `.json` frequency lists plus starter packs for Airband, Marine VHF, and ISS/Satellites.
+- **Cross-Platform Audio, Loaders & Packaging**:
+  - Stereo `48 kHz` audio upgrade with PipeWire/PulseAudio, `PortAudio`, `sounddevice`, and `pw-play` fallbacks, plus Windows/macOS `.dll`/`.dylib` library search paths and manual `build-packages.yml` PyInstaller workflow (`ubuntu-24.04`, `windows-latest`, `macos-14`).
 - **Developer & Packaging Tooling**:
-  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 22 automated tests.
+  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 32 automated tests.

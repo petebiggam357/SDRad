@@ -10,6 +10,9 @@ import numpy as np
 from scipy import signal
 
 from sdrad.bands import DEFAULT_BANDWIDTH_HZ, DemodMode
+from sdrad.engine.decoders import AptImageDecoder, AprsDecoder, CtcssDetector, DecodedMessage, NoaaSameDecoder
+from sdrad.engine.rds_stereo import FmStereoRdsProcessor, RdsInfo
+from sdrad.engine.timeshift import SpectralVoiceDenoiser, impulse_noise_blanker
 
 
 AUDIO_SAMPLE_RATE = 48_000
@@ -30,6 +33,10 @@ class DspTelemetry:
     audio_rms: float
     hw_center_hz: int
     sample_rate_hz: int
+    rds: Optional[RdsInfo] = None
+    ctcss_hz: Optional[float] = None
+    new_messages: tuple[DecodedMessage, ...] = ()
+    apt_lines: int = 0
 
 
 def db_to_s_meter(signal_db: float) -> tuple[float, str]:
@@ -171,6 +178,10 @@ class DspPipeline:
         self.squelch_threshold_db: float = 6.0
         self.volume: float = 0.70
         self.muted: bool = False
+        self.stereo_fm: bool = True
+        self.noise_reduction: bool = False
+        self.ctcss_squelch_hz: float = 0.0
+        self.enable_digital_decoders: bool = True
 
         # Continuous phase & decimation states
         self._dc_est: complex = 0j
@@ -203,6 +214,18 @@ class DspPipeline:
         self._build_stage1_filter()
         self._build_wfm_filters()
         self._build_narrow_filters()
+
+        # Advanced audio / decoder subsystems
+        self.stereo_rds = FmStereoRdsProcessor(
+            stage1_rate=self._stage1_rate,
+            decim2=max(1, self._decim2),
+            deemphasis_us=self.deemphasis_us,
+        )
+        self.denoiser = SpectralVoiceDenoiser(sample_rate=AUDIO_SAMPLE_RATE)
+        self.ctcss = CtcssDetector(sample_rate=AUDIO_SAMPLE_RATE)
+        self.aprs = AprsDecoder(sample_rate=AUDIO_SAMPLE_RATE)
+        self.same = NoaaSameDecoder(sample_rate=AUDIO_SAMPLE_RATE)
+        self.apt = AptImageDecoder(sample_rate=AUDIO_SAMPLE_RATE)
 
     def _build_stage1_filter(self) -> None:
         self._decim1, self._decim2, self._stage1_rate, self._exact_48k = _choose_decimation_factors(
@@ -269,6 +292,11 @@ class DspPipeline:
         self._cw_lpf.reset()
         self._agc_gain = 1.0
         self._current_audio_gain = 0.0
+        self.stereo_rds.reset()
+        self.denoiser.reset()
+        self.ctcss.reset()
+        self.aprs.reset()
+        self.same.reset()
 
     def configure(
         self,
@@ -280,12 +308,21 @@ class DspPipeline:
         volume: Optional[float] = None,
         muted: Optional[bool] = None,
         deemphasis_us: Optional[int] = None,
+        stereo_fm: Optional[bool] = None,
+        noise_reduction: Optional[bool] = None,
+        ctcss_squelch_hz: Optional[float] = None,
+        enable_digital_decoders: Optional[bool] = None,
     ) -> None:
         if sample_rate_hz is not None and int(sample_rate_hz) != self.sample_rate_hz:
             self.sample_rate_hz = int(sample_rate_hz)
             self._build_stage1_filter()
             self._build_wfm_filters()
             self._build_narrow_filters()
+            self.stereo_rds.configure(
+                stage1_rate=self._stage1_rate,
+                decim2=max(1, self._decim2),
+                deemphasis_us=self.deemphasis_us,
+            )
             self._decim1_offset = 0
             self._decim2_offset = 0
             self._wfm_decim2_offset = 0
@@ -299,12 +336,24 @@ class DspPipeline:
         if deemphasis_us is not None and int(deemphasis_us) != self.deemphasis_us:
             self.deemphasis_us = int(deemphasis_us)
             self._build_wfm_filters()
+            self.stereo_rds.configure(deemphasis_us=self.deemphasis_us)
         if squelch_threshold_db is not None:
             self.squelch_threshold_db = max(0.0, float(squelch_threshold_db))
         if volume is not None:
             self.volume = max(0.0, min(1.5, float(volume)))
         if muted is not None:
             self.muted = bool(muted)
+        if stereo_fm is not None:
+            self.stereo_fm = bool(stereo_fm)
+            self.stereo_rds.configure(stereo_enabled=self.stereo_fm)
+        if noise_reduction is not None:
+            self.noise_reduction = bool(noise_reduction)
+            if not self.noise_reduction:
+                self.denoiser.reset()
+        if ctcss_squelch_hz is not None:
+            self.ctcss_squelch_hz = max(0.0, float(ctcss_squelch_hz))
+        if enable_digital_decoders is not None:
+            self.enable_digital_decoders = bool(enable_digital_decoders)
 
     def reset_spectrum(self) -> None:
         self._psd_smooth = None
@@ -448,7 +497,11 @@ class DspPipeline:
         else:
             s1 = mixed
 
-        # 6. Demodulate according to mode -> exact 48 kHz float32 audio (zero resample_poly on 1.92/1.152 MSps!)
+        # 6. Demodulate according to mode -> exact 48 kHz audio (stereo for WFM) + digital decoders
+        new_msgs: list[DecodedMessage] = []
+        rds_info: Optional[RdsInfo] = None
+        ctcss_hz: Optional[float] = None
+
         if len(s1) == 0:
             audio_48k = np.zeros(0, dtype=np.float32)
         elif self.mode == DemodMode.WFM:
@@ -459,20 +512,18 @@ class DspPipeline:
             self._prev_iq_wfm = complex(x_wfm[-1])
 
             prod = x_wfm * np.conj(prev_arr)
-            demod = np.angle(prod).astype(np.float64) * (self._stage1_rate / (2.0 * math.pi * 75_000.0))
-            deemph, self._deemph_zi = signal.lfilter(self._deemph_b, self._deemph_a, demod, zi=self._deemph_zi)
-            aud_s1 = self._wfm_aud_flt.filter(deemph)
+            mpx = np.angle(prod).astype(np.float64) * (self._stage1_rate / (2.0 * math.pi * 75_000.0))
 
             if self._exact_48k:
-                audio_48k = aud_s1[self._wfm_decim2_offset :: self._decim2].astype(np.float32, copy=True)
-                n_s1 = len(aud_s1)
-                self._wfm_decim2_offset = (
-                    self._decim2 - ((n_s1 - self._wfm_decim2_offset) % self._decim2)
-                ) % self._decim2
+                self.stereo_rds.configure(stereo_enabled=self.stereo_fm)
+                audio_48k = self.stereo_rds.process_mpx(mpx)
+                rds_info = self.stereo_rds.get_info()
             else:
-                audio_48k = self._decimate_fallback_to_48k(aud_s1, self._stage1_rate)
-
-            audio_48k = (np.tanh(audio_48k * 0.90) * 0.85).astype(np.float32)
+                deemph, self._deemph_zi = signal.lfilter(self._deemph_b, self._deemph_a, mpx, zi=self._deemph_zi)
+                aud_s1 = self._wfm_aud_flt.filter(deemph)
+                mono = self._decimate_fallback_to_48k(aud_s1, self._stage1_rate)
+                mono = (np.tanh(mono * 0.90) * 0.85).astype(np.float32)
+                audio_48k = np.column_stack((mono, mono))
         else:
             # Narrowband stage 2 stateful decimation -> 48 kHz complex IF (or 32 kHz fallback)
             flt2 = self._narrow_ch_flt.filter(s1)
@@ -480,6 +531,9 @@ class DspPipeline:
             decim2_nb = self._decim2 if self._exact_48k else max(1, self._stage1_rate // self._if_rate)
             x_if = flt2[self._decim2_offset :: decim2_nb]
             self._decim2_offset = (decim2_nb - ((n_s1 - self._decim2_offset) % decim2_nb)) % decim2_nb
+
+            if self.noise_reduction and len(x_if) > 0:
+                x_if = impulse_noise_blanker(x_if)
 
             if len(x_if) == 0:
                 audio_48k = np.zeros(0, dtype=np.float32)
@@ -491,9 +545,23 @@ class DspPipeline:
 
                 prod = x_if * np.conj(prev_arr)
                 demod = np.angle(prod).astype(np.float32) * (self._if_rate / (2.0 * math.pi * 4_000.0))
+
+                # Sub-audible CTCSS tone detection on raw NFM discriminator before voice HPF
+                if self._exact_48k and self._squelch_open:
+                    ctcss_hz = self.ctcss.process(demod)
+
                 aud_if = self._nfm_aud_flt.filter(demod)
                 aud_if = self._apply_agc(aud_if, target_rms=0.28, max_gain=6.0)
                 audio_48k = aud_if if self._exact_48k else self._decimate_fallback_to_48k(aud_if, self._if_rate)
+
+                # Built-in zero-setup digital decoders (only on active/open channels)
+                if self.enable_digital_decoders and self._squelch_open and len(audio_48k) > 0:
+                    if 144_000_000 <= tune_freq_hz <= 146_000_000:
+                        new_msgs.extend(self.aprs.process(audio_48k))
+                    if 162_350_000 <= tune_freq_hz <= 162_600_000:
+                        new_msgs.extend(self.same.process(audio_48k))
+                    if 137_000_000 <= tune_freq_hz <= 138_100_000:
+                        self.apt.process(audio_48k)
             elif self.mode == DemodMode.AM:
                 env = np.abs(x_if).astype(np.float32)
                 aud_if = self._am_aud_flt.filter(env)
@@ -520,15 +588,28 @@ class DspPipeline:
                 aud_if = self._apply_agc(aud_if, target_rms=0.24, max_gain=22.0)
                 audio_48k = aud_if if self._exact_48k else self._decimate_fallback_to_48k(aud_if, self._if_rate)
 
-        # 7. Clickless volume + squelch gain ramp
-        target_gain = 0.0 if (self.muted or not self._squelch_open) else self.volume
+            if self.noise_reduction and len(audio_48k) > 0:
+                audio_48k = self.denoiser.process(audio_48k)
+
+        # Optional CTCSS tone squelch gating on NFM
+        tone_ok = True
+        if self.mode == DemodMode.NFM and self.ctcss_squelch_hz > 1.0:
+            tone_ok = ctcss_hz is not None and abs(ctcss_hz - self.ctcss_squelch_hz) <= 1.8
+
+        # 7. Clickless volume + squelch gain ramp (handles both 1D mono and 2D stereo)
+        target_gain = 0.0 if (self.muted or not self._squelch_open or not tone_ok) else self.volume
         if len(audio_48k) > 0:
             if abs(target_gain - self._current_audio_gain) > 1e-4:
-                ramp_len = min(len(audio_48k), 576)  # 12 ms clickless ramp
+                ramp_len = min(len(audio_48k), 576)
                 ramp = np.linspace(self._current_audio_gain, target_gain, ramp_len, dtype=np.float32)
-                audio_48k[:ramp_len] *= ramp
-                if ramp_len < len(audio_48k):
-                    audio_48k[ramp_len:] *= target_gain
+                if audio_48k.ndim == 2:
+                    audio_48k[:ramp_len] *= ramp[:, None]
+                    if ramp_len < len(audio_48k):
+                        audio_48k[ramp_len:] *= target_gain
+                else:
+                    audio_48k[:ramp_len] *= ramp
+                    if ramp_len < len(audio_48k):
+                        audio_48k[ramp_len:] *= target_gain
                 self._current_audio_gain = target_gain
             else:
                 audio_48k *= target_gain
@@ -546,9 +627,13 @@ class DspPipeline:
             snr_db=snr_db,
             s_units=s_units,
             s_label=s_label,
-            squelch_open=self._squelch_open,
+            squelch_open=self._squelch_open and tone_ok,
             audio_rms=audio_rms,
             hw_center_hz=hw_center_hz,
             sample_rate_hz=self.sample_rate_hz,
+            rds=rds_info,
+            ctcss_hz=ctcss_hz,
+            new_messages=tuple(new_msgs),
+            apt_lines=self.apt.line_count,
         )
         return audio_48k, telemetry

@@ -75,7 +75,26 @@ def test_mainwindow_quick_tune_bands_scan_and_simple_view(tmp_path: Path):
         # Confirm SDR selector combo is populated with Demo + rtl_tcp
         assert win.sdr_combo.count() >= 3
 
-        # 5. Toggle Simple Radio View
+        # 5. Exercise Stereo, Voice Clarity NR, Replay, CHIRP import & Live Decoder tab
+        win.stereo_btn.setChecked(False)
+        assert controller.settings.stereo_fm is False
+        win.stereo_btn.setChecked(True)
+        assert controller.settings.stereo_fm is True
+
+        win.nr_btn.setChecked(True)
+        assert controller.settings.noise_reduction is True
+        win.nr_btn.setChecked(False)
+
+        sample_csv = Path(__file__).resolve().parent.parent / "presets" / "space_satellites_iss.csv"
+        added = controller.import_presets(sample_csv)
+        assert added >= 5
+        win._populate_presets()
+
+        win.right_tabs.setCurrentIndex(1)  # Live Decoder tab
+        app.processEvents()
+        assert win.ctcss_combo.count() >= 50
+
+        # 6. Toggle Simple Radio View
         win.simple_view_btn.setChecked(True)
         app.processEvents()
         assert not win.spectrum_frame.isVisible()
@@ -84,7 +103,7 @@ def test_mainwindow_quick_tune_bands_scan_and_simple_view(tmp_path: Path):
         app.processEvents()
         assert win.spectrum_frame.isVisible()
 
-        # 6. Grab offscreen render to verify zero paint errors
+        # 7. Grab offscreen render to verify zero paint errors
         pix = win.grab()
         assert pix.width() >= 900
         assert pix.height() >= 540

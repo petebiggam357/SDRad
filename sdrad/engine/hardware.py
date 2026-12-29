@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 from dataclasses import dataclass
 import math
 import queue
@@ -69,7 +70,20 @@ class _RtlSdrLib:
 
     def __init__(self) -> None:
         self.lib: Optional[ctypes.CDLL] = None
-        for name in ("librtlsdr.so.2", "librtlsdr.so.0", "librtlsdr.so"):
+        candidates = [
+            "librtlsdr.so.2",
+            "librtlsdr.so.0",
+            "librtlsdr.so",
+            "librtlsdr.dylib",
+            "/opt/homebrew/lib/librtlsdr.dylib",
+            "/usr/local/lib/librtlsdr.dylib",
+            "rtlsdr.dll",
+            "librtlsdr.dll",
+        ]
+        found = ctypes.util.find_library("rtlsdr")
+        if found:
+            candidates.insert(0, found)
+        for name in candidates:
             try:
                 self.lib = ctypes.CDLL(name)
                 break

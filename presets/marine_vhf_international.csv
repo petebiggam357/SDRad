@@ -1,0 +1,9 @@
+Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment
+0,Marine Ch 06 Safety,156.300000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Intership safety & SAR
+1,Marine Ch 09 Calling,156.450000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Boater calling (US)
+2,Marine Ch 12 Port Ops,156.600000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Harbor & port control
+3,Marine Ch 13 Bridge,156.650000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Bridge-to-bridge navigation
+4,Marine Ch 16 Distress,156.800000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,International distress & calling
+5,Marine Ch 22A USCG,157.100000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,US Coast Guard liaison
+6,Marine Ch 67 UK/AU,156.375000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Small craft safety & weather
+7,Marine Ch 73 VMR,156.675000,,0.000000,,88.5,88.5,023,NN,FM,25.00,,Port ops / Volunteer Marine Rescue

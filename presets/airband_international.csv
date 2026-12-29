@@ -1,0 +1,9 @@
+Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment
+0,Air Guard Emergency,121.500000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,Global VHF aviation emergency
+1,Unicom CTAF Common,122.800000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,Non-towered airports
+2,Air-to-Air Fixed,122.750000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,Pilot-to-pilot
+3,Air-to-Air Chatter,123.450000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,International air-to-air
+4,London VOLMET North,126.600000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,UK aviation weather
+5,AU CTAF Common,126.700000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,Australia CTAF
+6,Paris VOLMET,125.725000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,France aviation weather
+7,Frankfurt VOLMET,127.600000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,Germany aviation weather

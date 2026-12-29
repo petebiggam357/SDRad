@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QImage, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -38,6 +40,7 @@ from PyQt6.QtWidgets import (
 from sdrad import __version__
 from sdrad.bands import BANDS, DemodMode, format_freq_mhz, get_band, get_bands_for_region
 from sdrad.engine.controller import RadioController
+from sdrad.engine.decoders import CTCSS_TONES
 from sdrad.engine.scanner import ScanSourceMode, ScanState
 from sdrad.international import REGIONS, WORLD_PRESETS, filter_world_presets
 from sdrad.ui.dial_widget import RotaryDialWidget
@@ -210,6 +213,8 @@ class MainWindow(QMainWindow):
         self._custom_step_hz: Optional[int] = None
         self._simple_view: bool = controller.settings.simple_view
         self._last_history_count: int = -1
+        self._last_decoded_count: int = -1
+        self._last_apt_lines: int = 0
         self._updating_sdr_combo: bool = False
 
         self._build_ui()
@@ -357,6 +362,11 @@ class MainWindow(QMainWindow):
         self.channel_banner.setObjectName("ChannelBanner")
         center_col.addWidget(self.channel_banner)
 
+        self.rds_tone_label = QLabel("")
+        self.rds_tone_label.setObjectName("SubtleLabel")
+        self.rds_tone_label.setStyleSheet("color: #fde68a; font-family: 'JetBrains Mono', monospace; font-size: 11px;")
+        center_col.addWidget(self.rds_tone_label)
+
         # Quick-Tune input bar
         qt_row = QHBoxLayout()
         qt_row.setSpacing(6)
@@ -400,11 +410,41 @@ class MainWindow(QMainWindow):
         self.rec_btn = QPushButton("● Rec")
         self.rec_btn.setObjectName("RecButton")
         self.rec_btn.setCheckable(True)
-        self.rec_btn.setToolTip("Record live audio to WAV file")
+        self.rec_btn.setToolTip("Record live stereo audio to WAV file")
         self.rec_btn.clicked.connect(self._on_toggle_rec)
         transport.addWidget(self.rec_btn)
 
         center_col.addLayout(transport)
+
+        # Smart Radio Enhancements row: FM Stereo, Voice Clarity NR, Instant Replay 10s, Save 15s Clip
+        smart_row = QHBoxLayout()
+        smart_row.setSpacing(6)
+        self.stereo_btn = QPushButton("Stereo")
+        self.stereo_btn.setCheckable(True)
+        self.stereo_btn.setChecked(self.controller.settings.stereo_fm)
+        self.stereo_btn.setToolTip("Enable pilot-locked 38 kHz FM Stereo & RDS decoding")
+        self.stereo_btn.toggled.connect(self.controller.set_stereo_fm)
+        smart_row.addWidget(self.stereo_btn)
+
+        self.nr_btn = QPushButton("NR")
+        self.nr_btn.setCheckable(True)
+        self.nr_btn.setChecked(self.controller.settings.noise_reduction)
+        self.nr_btn.setToolTip("Voice Clarity: impulse noise blanker + spectral denoiser (V)")
+        self.nr_btn.toggled.connect(self.controller.set_noise_reduction)
+        smart_row.addWidget(self.nr_btn)
+
+        self.replay_btn = QPushButton("↺ Replay 10s")
+        self.replay_btn.setToolTip("Instantly replay last 10 seconds from rolling 30s buffer (R)")
+        self.replay_btn.clicked.connect(self._on_replay_10s)
+        smart_row.addWidget(self.replay_btn)
+
+        save_clip_btn = QPushButton("Save 15s")
+        save_clip_btn.setToolTip("Save the last 15 seconds of buffered audio to a WAV file")
+        save_clip_btn.clicked.connect(self._on_save_clip)
+        smart_row.addWidget(save_clip_btn)
+
+        smart_row.addStretch(1)
+        center_col.addLayout(smart_row)
         fp_layout.addLayout(center_col, 1)
 
         # Right column: Rotary Tuning Knob + Step + Volume & Squelch
@@ -529,12 +569,21 @@ class MainWindow(QMainWindow):
         pt_layout.addWidget(self.presets_list, 1)
 
         p_btn_row = QHBoxLayout()
-        add_p_btn = QPushButton("+ Save Current")
+        p_btn_row.setSpacing(5)
+        add_p_btn = QPushButton("+ Save")
         add_p_btn.clicked.connect(self._on_save_preset)
-        del_p_btn = QPushButton("Remove Selected")
+        del_p_btn = QPushButton("Remove")
         del_p_btn.clicked.connect(self._on_delete_preset)
+        imp_csv_btn = QPushButton("Import CSV")
+        imp_csv_btn.setToolTip("Import CHIRP .csv or SDRad .json frequency pack")
+        imp_csv_btn.clicked.connect(self._on_import_presets)
+        exp_csv_btn = QPushButton("Export")
+        exp_csv_btn.setToolTip("Export presets to CHIRP-compatible .csv or .json")
+        exp_csv_btn.clicked.connect(self._on_export_presets)
         p_btn_row.addWidget(add_p_btn)
         p_btn_row.addWidget(del_p_btn)
+        p_btn_row.addWidget(imp_csv_btn)
+        p_btn_row.addWidget(exp_csv_btn)
         pt_layout.addLayout(p_btn_row)
         self.left_tabs.addTab(presets_tab, "★ Presets")
 
@@ -598,11 +647,16 @@ class MainWindow(QMainWindow):
         lc_layout.addWidget(self.left_tabs)
         splitter.addWidget(left_card)
 
-        # Right Card: Chatter Scanner Console
+        # Right Card: 2-Tab Console (Chatter Scanner | Live Decoder)
         right_card = QFrame()
         right_card.setObjectName("ConsoleCard")
-        rc_layout = QVBoxLayout(right_card)
-        rc_layout.setContentsMargins(10, 10, 10, 10)
+        rc_outer = QVBoxLayout(right_card)
+        rc_outer.setContentsMargins(10, 10, 10, 10)
+        self.right_tabs = QTabWidget()
+
+        scan_tab = QWidget()
+        rc_layout = QVBoxLayout(scan_tab)
+        rc_layout.setContentsMargins(6, 6, 6, 6)
         rc_layout.setSpacing(8)
 
         sc_hdr = QHBoxLayout()
@@ -722,6 +776,69 @@ class MainWindow(QMainWindow):
         self.chatter_table.cellClicked.connect(self._on_chatter_row_clicked)
         rc_layout.addWidget(self.chatter_table, 1)
 
+        self.right_tabs.addTab(scan_tab, "Chatter Scanner")
+
+        # Tab 2: Live Decoder (RDS, CTCSS Tone Squelch, APRS/ISS, NOAA SAME, 137 MHz APT Image)
+        dec_tab = QWidget()
+        dt_layout = QVBoxLayout(dec_tab)
+        dt_layout.setContentsMargins(6, 6, 6, 6)
+        dt_layout.setSpacing(6)
+
+        dec_top = QHBoxLayout()
+        dec_top.setSpacing(8)
+        self.ctcss_readout = QLabel("CTCSS: —")
+        self.ctcss_readout.setObjectName("SubtleLabel")
+        dec_top.addWidget(self.ctcss_readout)
+
+        dec_top.addWidget(QLabel("Tone Squelch:"))
+        self.ctcss_combo = QComboBox()
+        self.ctcss_combo.addItem("Off", 0.0)
+        for tone in CTCSS_TONES:
+            self.ctcss_combo.addItem(f"{tone:.1f} Hz", tone)
+        self.ctcss_combo.currentIndexChanged.connect(
+            lambda: self.controller.set_ctcss_squelch(float(self.ctcss_combo.currentData() or 0.0))
+        )
+        dec_top.addWidget(self.ctcss_combo)
+        dec_top.addStretch(1)
+
+        save_apt_btn = QPushButton("Save APT PNG")
+        save_apt_btn.clicked.connect(self._on_save_apt_png)
+        dec_top.addWidget(save_apt_btn)
+
+        clr_dec_btn = QPushButton("Clear")
+        clr_dec_btn.clicked.connect(self._on_clear_decoded)
+        dec_top.addWidget(clr_dec_btn)
+        dt_layout.addLayout(dec_top)
+
+        self.rds_card = QLabel("RDS: Tune to an FM broadcast station for live Station Name & RadioText")
+        self.rds_card.setObjectName("ScannerStatus")
+        self.rds_card.setWordWrap(True)
+        dt_layout.addWidget(self.rds_card)
+
+        dec_split = QSplitter(Qt.Orientation.Horizontal)
+        self.decoded_table = QTableWidget(0, 4)
+        self.decoded_table.setHorizontalHeaderLabels(["Time", "Type", "From / Alert", "Message"])
+        self.decoded_table.verticalHeader().setVisible(False)
+        self.decoded_table.verticalHeader().setDefaultSectionSize(24)
+        self.decoded_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        dhdr = self.decoded_table.horizontalHeader()
+        dhdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        dhdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        dhdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        dhdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        dec_split.addWidget(self.decoded_table)
+
+        self.apt_preview = QLabel("NOAA 137 MHz APT\n(tune 137.1–137.9 MHz)")
+        self.apt_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.apt_preview.setMinimumWidth(180)
+        self.apt_preview.setStyleSheet("background-color: #0d1219; border: 1px solid #2a384b; border-radius: 6px; color: #6e8198; font-size: 11px;")
+        dec_split.addWidget(self.apt_preview)
+        dec_split.setSizes([460, 210])
+        dt_layout.addWidget(dec_split, 1)
+
+        self.right_tabs.addTab(dec_tab, "Live Decoder")
+        rc_outer.addWidget(self.right_tabs)
+
         splitter.addWidget(right_card)
         splitter.setSizes([460, 720])
         outer.addWidget(splitter, 3)
@@ -738,6 +855,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("S"), self, self._shortcut_toggle_scan)
         QShortcut(QKeySequence("N"), self, self._shortcut_next)
         QShortcut(QKeySequence("L"), self, self._on_skip_lockout)
+        QShortcut(QKeySequence("R"), self, self._on_replay_10s)
+        QShortcut(QKeySequence("V"), self, lambda: self.nr_btn.toggle())
         QShortcut(QKeySequence("M"), self, lambda: self.mute_btn.toggle())
         QShortcut(QKeySequence(Qt.Key.Key_Space), self, self._shortcut_space)
 
@@ -960,6 +1079,56 @@ class MainWindow(QMainWindow):
         if not checked and path is not None:
             self.scanner_status_lbl.setText(f"Saved recording: {path.name}")
 
+    def _on_replay_10s(self) -> None:
+        if self.controller.replay_last_10s():
+            self.scanner_status_lbl.setText("Replaying last 10s from rolling buffer...")
+        else:
+            self.scanner_status_lbl.setText("Buffer empty — listen for a moment first")
+
+    def _on_save_clip(self) -> None:
+        path = self.controller.save_recent_clip(15.0)
+        if path is not None:
+            self.scanner_status_lbl.setText(f"Saved 15s clip: {path.name}")
+        else:
+            self.scanner_status_lbl.setText("No buffered audio to save yet")
+
+    def _on_import_presets(self) -> None:
+        fname, _ = QFileDialog.getOpenFileName(
+            self, "Import CHIRP CSV or JSON Presets", "", "Preset Files (*.csv *.json);;All Files (*)"
+        )
+        if not fname:
+            return
+        added = self.controller.import_presets(Path(fname))
+        self._populate_presets()
+        self.scanner_status_lbl.setText(f"Imported {added} new presets from {Path(fname).name}")
+
+    def _on_export_presets(self) -> None:
+        fname, _ = QFileDialog.getSaveFileName(
+            self, "Export Presets (CHIRP CSV / JSON)", "sdrad_presets.csv", "CHIRP CSV (*.csv);;JSON (*.json)"
+        )
+        if not fname:
+            return
+        self.controller.export_presets(Path(fname))
+        self.scanner_status_lbl.setText(f"Exported presets to {Path(fname).name}")
+
+    def _on_save_apt_png(self) -> None:
+        if self.controller.dsp.apt.line_count == 0:
+            return
+        fname, _ = QFileDialog.getSaveFileName(self, "Save NOAA APT Image", "noaa_apt.png", "PNG Images (*.png)")
+        if not fname:
+            return
+        arr = self.controller.dsp.apt.get_image_array()
+        img = QImage(arr.data, arr.shape[1], arr.shape[0], arr.shape[1], QImage.Format.Format_Grayscale8)
+        img.save(fname)
+        self.scanner_status_lbl.setText(f"Saved APT image: {Path(fname).name}")
+
+    def _on_clear_decoded(self) -> None:
+        self.controller.clear_decoded_messages()
+        self._last_decoded_count = -1
+        self._last_apt_lines = 0
+        self.decoded_table.setRowCount(0)
+        self.apt_preview.setText("NOAA 137 MHz APT\n(tune 137.1–137.9 MHz)")
+
     def _on_save_preset(self) -> None:
         snap = self.controller.snapshot()
         default_name = snap.channel_code if snap.channel_code else f"{format_freq_mhz(snap.freq_hz)} MHz"
@@ -1089,13 +1258,67 @@ class MainWindow(QMainWindow):
         for m, btn in self._mode_buttons.items():
             btn.setChecked(m == snap.mode)
 
-        # Record button
+        # Record & Replay buttons
         if snap.is_recording:
             self.rec_btn.setChecked(True)
             self.rec_btn.setText(f"■ {snap.recording_sec:04.1f}s")
         else:
             self.rec_btn.setChecked(False)
             self.rec_btn.setText("● Rec")
+
+        if snap.is_replaying:
+            self.replay_btn.setText(f"↺ {snap.replay_remaining_sec:04.1f}s")
+        else:
+            self.replay_btn.setText("↺ Replay 10s")
+
+        # Live RDS / Stereo / CTCSS marquee on faceplate + Live Decoder tab
+        rds_parts: list[str] = []
+        if snap.telemetry is not None:
+            tel = snap.telemetry
+            if snap.mode == DemodMode.WFM and tel.rds is not None:
+                rds = tel.rds
+                st_badge = "STEREO" if (rds.pilot_locked and snap.stereo_fm) else "MONO"
+                rds_parts.append(st_badge)
+                station_id = rds.station_name or rds.callsign
+                if station_id:
+                    rds_parts.append(f"RDS: {station_id}")
+                if rds.pty_name:
+                    rds_parts.append(rds.pty_name)
+                if rds.radio_text:
+                    rds_parts.append(rds.radio_text)
+                card_txt = "  •  ".join(rds_parts) if len(rds_parts) > 1 else f"{st_badge}  •  Listening for 57 kHz RDS data..."
+                self.rds_card.setText(card_txt)
+            elif snap.mode == DemodMode.NFM and tel.ctcss_hz is not None:
+                rds_parts.append(f"CTCSS: {tel.ctcss_hz:.1f} Hz")
+                self.ctcss_readout.setText(f"CTCSS: {tel.ctcss_hz:.1f} Hz")
+            else:
+                self.ctcss_readout.setText("CTCSS: —")
+
+            # Refresh decoded APRS / NOAA SAME messages table
+            msgs = self.controller.decoded_messages
+            if len(msgs) != self._last_decoded_count:
+                self._last_decoded_count = len(msgs)
+                self.decoded_table.setRowCount(len(msgs))
+                for r, m in enumerate(msgs):
+                    self.decoded_table.setItem(r, 0, QTableWidgetItem(m.timestamp))
+                    self.decoded_table.setItem(r, 1, QTableWidgetItem(m.kind))
+                    self.decoded_table.setItem(r, 2, QTableWidgetItem(m.summary))
+                    self.decoded_table.setItem(r, 3, QTableWidgetItem(m.detail))
+
+            # Refresh NOAA 137 MHz APT image preview
+            if tel.apt_lines > 0 and tel.apt_lines != self._last_apt_lines:
+                self._last_apt_lines = tel.apt_lines
+                arr = self.controller.dsp.apt.get_image_array()
+                qimg = QImage(arr.data, arr.shape[1], arr.shape[0], arr.shape[1], QImage.Format.Format_Grayscale8)
+                pix = QPixmap.fromImage(qimg).scaled(
+                    max(140, self.apt_preview.width() - 6),
+                    max(80, self.apt_preview.height() - 6),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self.apt_preview.setPixmap(pix)
+
+        self.rds_tone_label.setText("  •  ".join(rds_parts))
 
         # Scanner controls
         scanning = snap.scanner_state != ScanState.IDLE

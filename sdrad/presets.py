@@ -68,6 +68,9 @@ class RadioSettings:
     deemphasis_us: int = 75
     simple_view: bool = False
     auto_record_chatter: bool = False
+    stereo_fm: bool = True
+    noise_reduction: bool = False
+    ctcss_squelch_hz: float = 0.0
     presets: list[Preset] = field(default_factory=default_starter_presets)
     lockout_freqs_hz: list[int] = field(default_factory=list)
 
@@ -144,6 +147,9 @@ class UserConfigStore:
             deemphasis_us=int(raw.get("deemphasis_us", 75)),
             simple_view=bool(raw.get("simple_view", False)),
             auto_record_chatter=bool(raw.get("auto_record_chatter", False)),
+            stereo_fm=bool(raw.get("stereo_fm", True)),
+            noise_reduction=bool(raw.get("noise_reduction", False)),
+            ctcss_squelch_hz=float(raw.get("ctcss_squelch_hz", 0.0)),
             presets=presets,
             lockout_freqs_hz=lockouts,
         )

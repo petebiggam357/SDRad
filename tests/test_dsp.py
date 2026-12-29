@@ -8,6 +8,9 @@ from sdrad.engine.dsp import AUDIO_SAMPLE_RATE, DspPipeline
 
 
 def _dominant_audio_freq_hz(audio: np.ndarray, fs: int = AUDIO_SAMPLE_RATE) -> tuple[float, float]:
+    # Collapse stereo (N, 2) to mono for spectral tone check
+    if audio.ndim == 2:
+        audio = np.mean(audio, axis=1)
     # Ignore initial filter warmup samples
     seg = audio[len(audio) // 3 :]
     win = np.hanning(len(seg))
