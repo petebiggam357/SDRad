@@ -7,8 +7,9 @@ import threading
 from typing import Optional
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QImage, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtGui import QAction, QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -229,6 +230,14 @@ class MainWindow(QMainWindow):
         self.resize(1220, 840)
         self.setMinimumSize(940, 560)
         self.setStyleSheet(APP_STYLESHEET)
+        _assets = Path(__file__).resolve().parent.parent.parent / "assets"
+        _icon_file = _assets / "icon.png" if (_assets / "icon.png").is_file() else _assets / "icon.svg"
+        if _icon_file.is_file():
+            _app_icon = QIcon(str(_icon_file))
+            self.setWindowIcon(_app_icon)
+            _qapp = QApplication.instance()
+            if _qapp is not None:
+                _qapp.setWindowIcon(_app_icon)
 
         self._band_buttons: dict[str, QPushButton] = {}
         self._mode_buttons: dict[tuple[DemodMode, Optional[bool]], QPushButton] = {}

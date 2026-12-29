@@ -12,9 +12,10 @@ cat > "${DESKTOP_FILE}" <<EOF
 Type=Application
 Name=SDRad
 Comment=Effortless Tabletop-Radio SDR Receiver, World Presets & Chatter Scanner
-Exec=${REPO_DIR}/sdrad-launcher
-Icon=${REPO_DIR}/assets/icon.svg
+Exec=${REPO_DIR}/sdrad-electron
+Icon=${REPO_DIR}/assets/icon.png
 Terminal=false
+StartupWMClass=sdrad-desktop
 Categories=AudioVideo;Audio;HamRadio;Utility;
 Keywords=sdr;radio;rtl-sdr;nooelec;soapysdr;hackrf;airspy;scanner;fm;airband;marine;
 EOF

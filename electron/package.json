@@ -48,14 +48,16 @@
     "linux": {
       "target": ["AppImage", "deb"],
       "category": "AudioVideo",
-      "icon": "../assets/icon.svg"
+      "icon": "../assets/icon.png"
     },
     "win": {
-      "target": ["nsis"]
+      "target": ["nsis"],
+      "icon": "../assets/icon.ico"
     },
     "mac": {
       "target": ["dmg"],
-      "category": "public.app-category.utilities"
+      "category": "public.app-category.utilities",
+      "icon": "../assets/icon.png"
     }
   }
 }

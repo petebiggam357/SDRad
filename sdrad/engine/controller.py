@@ -924,9 +924,15 @@ class RadioController:
             gain_tenth_db = 328
             if self.source is not None and not isinstance(self.source, RtlSdrDevice) and not self.source.is_simulator:
                 # Wideband SoapySDR (HackRF / Airspy / SDRplay / LimeSDR)
-                sr = 1_920_000
-                gain_auto = True
-                gain_tenth_db = 320
+                label_l = f"{self.device_label} {self.sdr_uri}".lower()
+                if "hackrf" in label_l:
+                    sr = 2_000_000
+                    gain_auto = False  # HackRF has no hardware AGC (manual LNA + VGA)
+                    gain_tenth_db = 320
+                else:
+                    sr = 1_920_000
+                    gain_auto = True
+                    gain_tenth_db = 320
 
             self.apply_hardware_settings(
                 gain_auto=gain_auto,

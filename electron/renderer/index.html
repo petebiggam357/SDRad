@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SDRad — Multi-SDR Radio &amp; World Chatter Scanner</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
+  <link rel="alternate icon" type="image/png" href="/assets/icon.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -11,6 +13,7 @@
     <!-- 1. Top Control Bar -->
     <header class="topbar">
       <div class="brand">
+        <img src="/assets/icon.svg" class="brand-icon" alt="SDRad" width="22" height="22" />
         <span class="brand-name">SDRad</span>
       </div>
 
@@ -21,7 +24,7 @@
 
       <div class="control-group">
         <label class="sr-only" for="sdrSelect">SDR Receiver</label>
-        <select id="sdrSelect" title="Select SDR Receiver (RTL-SDR, SoapySDR, rtl_tcp, Demo)"></select>
+        <select id="sdrSelect" title="Select SDR Receiver (RTL-SDR, HackRF, Airspy, SDRplay, SoapySDR, rtl_tcp, Demo)"></select>
         <button id="refreshSdrBtn" class="btn btn-icon" title="Rescan USB &amp; SoapySDR receivers">&#8635;</button>
       </div>
 
@@ -448,12 +451,15 @@
             <option value="960000">0.96 MSps (960 kHz — Low CPU, Exact 48 kHz)</option>
             <option value="1024000">1.024 MSps (Classic RTL-SDR / CubicSDR)</option>
             <option value="1152000">1.152 MSps (Low CPU, Exact 48 kHz)</option>
-            <option value="1440000">1.44 MSps (Balanced, Exact 48 kHz)</option>
-            <option value="1920000">1.92 MSps (Default Wideband, Exact 48 kHz)</option>
+            <option value="1440000">1.44 MSps (Default Nooelec / RTL-SDR, Exact 48 kHz)</option>
+            <option value="1920000">1.92 MSps (Wideband, Exact 48 kHz)</option>
+            <option value="2000000">2.00 MSps (HackRF Native Min / ADS-B)</option>
             <option value="2048000">2.048 MSps (CubicSDR / SDR# Standard)</option>
-            <option value="2400000">2.40 MSps (Max Clean Wideband, Exact 48 kHz)</option>
+            <option value="2400000">2.40 MSps (Max Clean RTL-SDR, Exact 48 kHz)</option>
             <option value="2560000">2.56 MSps (High Wideband)</option>
             <option value="2880000">2.88 MSps (Max RTL-SDR, Exact 48 kHz)</option>
+            <option value="4000000">4.00 MSps (HackRF / Airspy / SDRplay)</option>
+            <option value="8000000">8.00 MSps (HackRF Wideband)</option>
           </select>
         </label>
         <label>Frequency Correction (PPM)

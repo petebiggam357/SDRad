@@ -1,9 +1,11 @@
 "use strict";
 
-const { app, BrowserWindow, dialog } = require("electron");
+const { app, BrowserWindow, dialog, nativeImage } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+
+app.setName("SDRad");
 
 // Allow WebAudio 48 kHz Stereo AudioWorklet to play immediately on launch without a manual click
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
@@ -142,12 +144,23 @@ async function createWindow() {
     return;
   }
 
+  const iconCandidates = [
+    path.join(REPO_ROOT, "assets", "icon.png"),
+    path.join(__dirname, "..", "assets", "icon.png"),
+  ];
+  const iconPath = iconCandidates.find((p) => fs.existsSync(p));
+  const appIcon = iconPath ? nativeImage.createFromPath(iconPath) : undefined;
+  if (process.platform === "darwin" && app.dock && appIcon && !appIcon.isEmpty()) {
+    app.dock.setIcon(appIcon);
+  }
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 860,
     minWidth: 960,
     minHeight: 620,
     title: "SDRad v0.0.1-alpha — Multi-SDR Radio & World Chatter Scanner",
+    icon: appIcon && !appIcon.isEmpty() ? appIcon : iconPath,
     backgroundColor: "#0e141d",
     autoHideMenuBar: true,
     webPreferences: {
