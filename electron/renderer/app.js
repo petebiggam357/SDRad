@@ -605,23 +605,24 @@
 
   function renderDevices(devices, activeUri) {
     state.devices = devices;
-    const sel = document.getElementById("sdrSelect");
-    sel.innerHTML = "";
-    for (const d of devices) {
-      const opt = document.createElement("option");
-      opt.value = d.uri;
-      opt.textContent = d.display_label;
-      if (d.uri === activeUri) opt.selected = true;
-      sel.appendChild(opt);
+    for (const selId of ["sdrSelect", "hwDeviceSelect"]) {
+      const sel = document.getElementById(selId);
+      if (!sel) continue;
+      sel.innerHTML = "";
+      for (const d of devices) {
+        const opt = document.createElement("option");
+        opt.value = d.uri;
+        opt.textContent = d.display_label;
+        if (d.uri === activeUri) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      if (selId === "sdrSelect") {
+        const cSoapy = document.createElement("option");
+        cSoapy.value = "__custom_soapy__";
+        cSoapy.textContent = "Custom SoapySDR / Network...";
+        sel.appendChild(cSoapy);
+      }
     }
-    const cSoapy = document.createElement("option");
-    cSoapy.value = "__custom_soapy__";
-    cSoapy.textContent = "Custom SoapySDR args...";
-    sel.appendChild(cSoapy);
-    const cTcp = document.createElement("option");
-    cTcp.value = "__custom_rtltcp__";
-    cTcp.textContent = "Connect rtl_tcp://host:port...";
-    sel.appendChild(cTcp);
   }
 
   function applySnapshot(snap) {
@@ -1036,15 +1037,11 @@
       showToast(`Found ${(r.devices || []).length} sources`);
     });
     document.getElementById("sdrSelect").addEventListener("change", async (e) => {
-      let uri = e.target.value;
+      const uri = e.target.value;
       if (uri === "__custom_soapy__") {
-        const args = window.prompt("Enter SoapySDR args (e.g. driver=hackrf, driver=airspy):", "driver=hackrf");
-        if (!args) return;
-        uri = `soapy:${args.trim()}`;
-      } else if (uri === "__custom_rtltcp__") {
-        const addr = window.prompt("Enter rtl_tcp host:port:", "192.168.1.50:1234");
-        if (!addr) return;
-        uri = `rtltcp://${addr.trim()}`;
+        openHwSettingsModal();
+        renderDevices(state.devices, state.snap ? state.snap.sdr_uri : "");
+        return;
       }
       const r = await apiCmd("select_sdr", { uri });
       if (r.devices) renderDevices(r.devices, uri);
@@ -1066,24 +1063,74 @@
     });
 
     const modal = document.getElementById("hwModal");
-    document.getElementById("hwSettingsBtn").addEventListener("click", () => {
+    const openHwSettingsModal = () => {
+      renderDevices(state.devices, state.snap ? state.snap.sdr_uri : "");
       if (state.snap && state.snap.hw_settings) {
         const hw = state.snap.hw_settings;
         document.getElementById("hwSampleRate").value = String(hw.sample_rate_hz);
+        document.getElementById("hwGainAuto").checked = !!hw.gain_auto;
+        document.getElementById("hwGainSlider").value = String(hw.gain_tenth_db);
+        document.getElementById("hwGainSlider").disabled = !!hw.gain_auto;
+        document.getElementById("hwGainVal").textContent = hw.gain_auto
+          ? "AGC"
+          : `${(hw.gain_tenth_db / 10).toFixed(1)} dB`;
         document.getElementById("hwPpm").value = String(hw.ppm);
         document.getElementById("hwDirectSamp").value = String(hw.direct_sampling);
         document.getElementById("hwUpconvMhz").value = String(Math.round(hw.upconverter_offset_hz / 1e6));
         document.getElementById("hwDeemph").value = String(hw.deemphasis_us);
         document.getElementById("hwBiasTee").checked = !!hw.bias_tee;
+        document.getElementById("hwRtlTcpAddr").value = hw.rtltcp_address || "127.0.0.1:1234";
+        document.getElementById("hwSoapyArgs").value = hw.custom_soapy_args || "";
       }
       modal.showModal();
+    };
+    document.getElementById("hwSettingsBtn").addEventListener("click", openHwSettingsModal);
+    document.getElementById("deviceStatusBtn").addEventListener("click", openHwSettingsModal);
+    document.getElementById("hwRescanBtn").addEventListener("click", async () => {
+      showToast("Scanning receivers...");
+      const r = await apiCmd("refresh_sdrs");
+      if (r.devices) renderDevices(r.devices, state.snap ? state.snap.sdr_uri : "");
+      showToast(`Found ${(r.devices || []).length} sources`);
+    });
+    document.getElementById("hwConnectRtlTcpBtn").addEventListener("click", async () => {
+      const addr = document.getElementById("hwRtlTcpAddr").value.trim();
+      if (!addr) return;
+      const uri = addr.startsWith("rtltcp://") ? addr : `rtltcp://${addr}`;
+      const r = await apiCmd("select_sdr", { uri });
+      if (r.devices) renderDevices(r.devices, uri);
+      showToast(r.ok ? `Connected: ${r.message}` : `Failed: ${r.message}`);
+    });
+    document.getElementById("hwConnectSoapyBtn").addEventListener("click", async () => {
+      const args = document.getElementById("hwSoapyArgs").value.trim();
+      if (!args) return;
+      const uri = args.startsWith("soapy:") ? args : `soapy:${args}`;
+      const r = await apiCmd("select_sdr", { uri });
+      if (r.devices) renderDevices(r.devices, uri);
+      showToast(r.ok ? `Connected: ${r.message}` : `Failed: ${r.message}`);
+    });
+    document.getElementById("hwGainAuto").addEventListener("change", (e) => {
+      const auto = e.target.checked;
+      document.getElementById("hwGainSlider").disabled = auto;
+      document.getElementById("hwGainVal").textContent = auto
+        ? "AGC"
+        : `${(Number(document.getElementById("hwGainSlider").value) / 10).toFixed(1)} dB`;
+    });
+    document.getElementById("hwGainSlider").addEventListener("input", (e) => {
+      document.getElementById("hwGainVal").textContent = `${(Number(e.target.value) / 10).toFixed(1)} dB`;
     });
     document.getElementById("closeHwModal").addEventListener("click", () => modal.close());
     document.getElementById("cancelHwBtn").addEventListener("click", () => modal.close());
     document.getElementById("hamItUpBtn").addEventListener("click", () => { document.getElementById("hwUpconvMhz").value = "125"; });
     document.getElementById("upconvOffBtn").addEventListener("click", () => { document.getElementById("hwUpconvMhz").value = "0"; });
     document.getElementById("hwForm").addEventListener("submit", async () => {
+      const chosenUri = document.getElementById("hwDeviceSelect").value;
+      if (chosenUri && state.snap && chosenUri !== state.snap.sdr_uri) {
+        const r = await apiCmd("select_sdr", { uri: chosenUri });
+        if (r.devices) renderDevices(r.devices, chosenUri);
+      }
       await apiCmd("apply_hw_settings", {
+        gain_auto: document.getElementById("hwGainAuto").checked,
+        gain_tenth_db: Number(document.getElementById("hwGainSlider").value),
         sample_rate_hz: Number(document.getElementById("hwSampleRate").value),
         ppm: Number(document.getElementById("hwPpm").value),
         direct_sampling: Number(document.getElementById("hwDirectSamp").value),
@@ -1091,11 +1138,16 @@
         deemphasis_us: Number(document.getElementById("hwDeemph").value),
         bias_tee: document.getElementById("hwBiasTee").checked,
       });
-      showToast("Hardware settings applied");
+      showToast("Device settings applied");
     });
 
     // Global Keyboard Shortcuts
     window.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        openHwSettingsModal();
+        return;
+      }
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "/") {

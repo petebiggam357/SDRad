@@ -38,7 +38,7 @@
 
       <div class="topbar-actions">
         <button id="simpleViewBtn" class="btn" title="Compact tabletop radio view">Simple View</button>
-        <button id="hwSettingsBtn" class="btn" title="Hardware, Direct Sampling, Upconverter &amp; Bias-Tee">Settings</button>
+        <button id="hwSettingsBtn" class="btn btn-primary" title="Device, Gain, Sample Rate, Direct Sampling, Upconverter &amp; Bias-Tee (Ctrl+,)">&#9881; Device Settings</button>
       </div>
     </header>
 
@@ -289,27 +289,54 @@
 
     <!-- Status Footer -->
     <footer class="statusbar">
-      <span id="deviceStatus">Connecting...</span>
+      <button id="deviceStatusBtn" class="status-link" title="Click to open SDR Device Settings">
+        <span id="deviceStatus">Connecting...</span>
+      </button>
       <span id="audioStatus" class="mono subtle">Audio: WebAudio 48 kHz Stereo</span>
       <span id="toastStatus" class="toast"></span>
     </footer>
   </div>
 
-  <!-- Hardware Settings Modal -->
+  <!-- Hardware & Device Settings Modal -->
   <dialog id="hwModal" class="modal">
     <form method="dialog" id="hwForm" class="modal-card">
       <div class="modal-hdr">
-        <h3>SDR Hardware Settings</h3>
+        <h3>SDR Device &amp; Hardware Settings</h3>
         <button type="button" id="closeHwModal" class="btn btn-xs">&times;</button>
       </div>
       <div class="form-grid">
+        <label>Active SDR Receiver
+          <div class="inline-row">
+            <select id="hwDeviceSelect" style="flex:1"></select>
+            <button type="button" id="hwRescanBtn" class="btn btn-xs">Rescan USB</button>
+          </div>
+        </label>
+        <label>Connect Network <code>rtl_tcp://</code> Server
+          <div class="inline-row">
+            <input id="hwRtlTcpAddr" type="text" placeholder="192.168.1.50:1234" style="flex:1" />
+            <button type="button" id="hwConnectRtlTcpBtn" class="btn btn-xs">Connect</button>
+          </div>
+        </label>
+        <label>Connect Custom SoapySDR Device
+          <div class="inline-row">
+            <input id="hwSoapyArgs" type="text" placeholder="driver=hackrf or driver=airspy" style="flex:1" />
+            <button type="button" id="hwConnectSoapyBtn" class="btn btn-xs">Connect</button>
+          </div>
+        </label>
+        <label>RF Gain
+          <div class="inline-row" style="align-items:center">
+            <label class="chk-inline"><input id="hwGainAuto" type="checkbox" /> Auto AGC</label>
+            <input id="hwGainSlider" type="range" min="0" max="496" value="328" style="flex:1" />
+            <span id="hwGainVal" class="mono subtle" style="min-width:52px;text-align:right">32.8 dB</span>
+          </div>
+        </label>
         <label>Sample Rate
           <select id="hwSampleRate">
             <option value="1920000">1.92 MSps (Wideband Scan &amp; Exact 48 kHz)</option>
             <option value="1152000">1.152 MSps (Low CPU &amp; Exact 48 kHz)</option>
           </select>
         </label>
-        <label>PPM Correction
+        <label>Frequency Correction (PPM)
           <input id="hwPpm" type="number" min="-150" max="150" value="0" />
         </label>
         <label>Direct Sampling (HF 0.1–24 MHz)

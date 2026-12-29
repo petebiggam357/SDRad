@@ -73,6 +73,7 @@ html, body {
 /* Topbar */
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   background: var(--surface);
@@ -93,21 +94,32 @@ html, body {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+
+#sdrSelect {
+  max-width: 215px;
+}
+
+#regionSelect {
+  max-width: 175px;
 }
 
 .quick-tune {
   display: flex;
-  flex: 1;
+  flex: 1 1 210px;
   gap: 6px;
-  min-width: 220px;
+  min-width: 180px;
 }
 
 .quick-tune input {
   flex: 1;
+  min-width: 110px;
 }
 
 .topbar-actions {
   display: flex;
+  flex-shrink: 0;
   gap: 6px;
 }
 
@@ -636,6 +648,23 @@ input[type="range"] {
   padding: 2px 4px;
 }
 
+.status-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--cyan);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.status-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .toast {
   color: var(--cyan);
   font-weight: 600;
@@ -669,7 +698,9 @@ input[type="range"] {
 }
 
 .modal-card {
-  width: 460px;
+  width: 510px;
+  max-height: 90vh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
