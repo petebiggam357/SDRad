@@ -20,13 +20,15 @@
     lastDecodedHash: "",
   };
 
-  // --- 48 kHz Stereo AudioWorklet Player (gapless Chromium real-time audio thread) ---
+  // --- 48 kHz Stereo Drift-Locked AudioWorklet Player (gapless Chromium real-time audio thread) ---
   class StereoPcmPlayer {
-    constructor() {
+    constructor(onStats) {
       this.ctx = null;
       this.node = null;
       this.started = false;
       this.abortCtrl = null;
+      this.onStats = onStats || null;
+      this.lastStats = { bufMs: 0, underruns: 0, ratio: 1.0 };
     }
 
     async start() {
@@ -41,16 +43,24 @@
         class SdradRingPlayer extends AudioWorkletProcessor {
           constructor() {
             super();
-            this.cap = 48000;
+            this.cap = 65536; // 1.36s @ 48 kHz
+            this.mask = this.cap - 1;
             this.lBuf = new Float32Array(this.cap);
             this.rBuf = new Float32Array(this.cap);
-            this.rPos = 0;
+            this.rPos = 0.0;
             this.wPos = 0;
-            this.avail = 0;
+            this.avail = 0.0;
+            this.targetFill = 7200.0; // 150 ms smooth radio cushion
             this.primed = false;
+            this.fadeGain = 0.0;
+            this.lastL = 0.0;
+            this.lastR = 0.0;
+            this.underruns = 0;
+            this.blocksSinceReport = 0;
             this.port.onmessage = (ev) => {
               if (ev.data === "flush") {
-                this.rPos = 0; this.wPos = 0; this.avail = 0; this.primed = false;
+                this.rPos = 0.0; this.wPos = 0; this.avail = 0.0;
+                this.primed = false; this.fadeGain = 0.0;
                 return;
               }
               const i16 = new Int16Array(ev.data);
@@ -59,15 +69,16 @@
               for (let i = 0; i < frames; i++) {
                 this.lBuf[this.wPos] = i16[i * 2] * scale;
                 this.rBuf[this.wPos] = i16[i * 2 + 1] * scale;
-                this.wPos = (this.wPos + 1) % this.cap;
+                this.wPos = (this.wPos + 1) & this.mask;
               }
-              this.avail = Math.min(this.cap, this.avail + frames);
-              if (this.avail > 14400) {
-                const drop = this.avail - 7200;
+              this.avail += frames;
+              // Soft cap only if latency grows extreme (>550 ms)
+              if (this.avail > 26400) {
+                const drop = this.avail - this.targetFill;
                 this.rPos = (this.rPos + drop) % this.cap;
-                this.avail -= drop;
+                this.avail = this.targetFill;
               }
-              if (!this.primed && this.avail >= 4800) {
+              if (!this.primed && this.avail >= 5760) { // 120 ms prefill
                 this.primed = true;
               }
             };
@@ -76,18 +87,54 @@
             const out = outputs[0];
             const outL = out[0];
             const outR = out[1] || out[0];
-            if (!this.primed || this.avail < outL.length) {
-              outL.fill(0);
-              if (out[1]) outR.fill(0);
-              if (this.avail === 0) this.primed = false;
-              return true;
+            const n = outL.length;
+
+            // Adaptive proportional rate servo (+/-0.45%) tracks RTL-SDR vs soundcard clock drift seamlessly
+            const err = this.avail - this.targetFill;
+            const ratio = Math.max(0.9955, Math.min(1.0045, 1.0 + err * 0.0000018));
+
+            if (!this.primed || this.avail < (n * ratio + 2.0)) {
+              if (this.primed) this.underruns += 1;
+              this.primed = false;
+              // Exponentially decay last sample to zero so underruns never click/pop
+              for (let i = 0; i < n; i++) {
+                this.lastL *= 0.90;
+                this.lastR *= 0.90;
+                outL[i] = this.lastL;
+                if (out[1]) outR[i] = this.lastR;
+              }
+              this.fadeGain = 0.0;
+            } else {
+              for (let i = 0; i < n; i++) {
+                const i0 = Math.floor(this.rPos) & this.mask;
+                const i1 = (i0 + 1) & this.mask;
+                const frac = this.rPos - Math.floor(this.rPos);
+                let sL = this.lBuf[i0] + (this.lBuf[i1] - this.lBuf[i0]) * frac;
+                let sR = this.rBuf[i0] + (this.rBuf[i1] - this.rBuf[i0]) * frac;
+                if (this.fadeGain < 1.0) {
+                  this.fadeGain = Math.min(1.0, this.fadeGain + 0.015);
+                  sL *= this.fadeGain;
+                  sR *= this.fadeGain;
+                }
+                outL[i] = sL;
+                if (out[1]) outR[i] = sR;
+                this.lastL = sL;
+                this.lastR = sR;
+                this.rPos += ratio;
+                if (this.rPos >= this.cap) this.rPos -= this.cap;
+              }
+              this.avail = Math.max(0.0, this.avail - n * ratio);
             }
-            for (let i = 0; i < outL.length; i++) {
-              outL[i] = this.lBuf[this.rPos];
-              if (out[1]) outR[i] = this.rBuf[this.rPos];
-              this.rPos = (this.rPos + 1) % this.cap;
+
+            this.blocksSinceReport += 1;
+            if (this.blocksSinceReport >= 375) { // ~1 second @ 48 kHz / 128
+              this.blocksSinceReport = 0;
+              this.port.postMessage({
+                bufMs: Math.round((this.avail / 48.0)),
+                underruns: this.underruns,
+                ratio: Number(ratio.toFixed(5)),
+              });
             }
-            this.avail -= outL.length;
             return true;
           }
         }
@@ -95,7 +142,7 @@
       `;
 
       try {
-        this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+        this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: "playback" });
         const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
         await this.ctx.audioWorklet.addModule(blobUrl);
         URL.revokeObjectURL(blobUrl);
@@ -104,13 +151,20 @@
           numberOfOutputs: 1,
           outputChannelCount: [2],
         });
+        this.node.port.onmessage = (ev) => {
+          if (ev.data && typeof ev.data.bufMs === "number") {
+            const prevUr = this.lastStats.underruns;
+            this.lastStats = ev.data;
+            if (this.onStats) this.onStats(ev.data, ev.data.underruns > prevUr);
+          }
+        };
         this.node.connect(this.ctx.destination);
         if (this.ctx.state === "suspended") {
           await this.ctx.resume().catch(() => {});
         }
         this._pump();
       } catch (err) {
-        console.warn("WebAudio init error:", err);
+        reportFrontendLog("ERROR", "webaudio", `AudioWorklet init error: ${err.message}`);
       }
     }
 
@@ -155,7 +209,47 @@
     }
   }
 
-  // --- API Helpers ---
+  // --- API & Diagnostic Logging Helpers ---
+  function reportFrontendLog(level, source, message) {
+    fetch("/api/log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ level, source, message }),
+    }).catch(() => {});
+  }
+
+  window.addEventListener("error", (ev) => {
+    reportFrontendLog("ERROR", "renderer", `${ev.message} (${ev.filename}:${ev.lineno})`);
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    reportFrontendLog("ERROR", "renderer", `Unhandled rejection: ${ev.reason}`);
+  });
+
+  async function refreshLogs() {
+    try {
+      const res = await fetch("/api/logs");
+      const data = await res.json();
+      document.getElementById("logFilePath").textContent = `Log: ${data.log_file || ""}`;
+      const tb = document.getElementById("logsTableBody");
+      tb.innerHTML = "";
+      const entries = (data.entries || []).slice().reverse();
+      for (const e of entries) {
+        const tr = document.createElement("tr");
+        const cls = e.level === "ERROR" ? "lvl-error" : e.level === "WARNING" ? "lvl-warning" : "lvl-info";
+        tr.innerHTML = `
+          <td class="mono">${e.ts}</td>
+          <td class="mono ${cls}">${e.level}</td>
+          <td class="mono subtle">${e.source}</td>
+          <td>${e.message}</td>
+        `;
+        tb.appendChild(tr);
+      }
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function apiCmd(cmd, args = {}) {
     const res = await fetch("/api/cmd", {
       method: "POST",
@@ -865,7 +959,33 @@
         document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
         btn.classList.add("active");
         document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+        if (btn.dataset.tab === "logs") refreshLogs();
       });
+    });
+
+    document.getElementById("refreshLogsBtn").addEventListener("click", refreshLogs);
+    document.getElementById("clearLogsBtn").addEventListener("click", async () => {
+      await apiCmd("clear_logs");
+      refreshLogs();
+    });
+    document.getElementById("copyDiagBtn").addEventListener("click", async () => {
+      const data = await refreshLogs();
+      const s = state.snap || {};
+      const lines = [
+        `SDRad v0.0.1-alpha Diagnostics (${new Date().toISOString()})`,
+        `Device: ${s.device_label || "?"} | Freq: ${s.freq_mhz || "?"} MHz ${s.mode || "?"}`,
+        `Gain: ${s.gain_auto ? "AUTO" : `${((s.gain_tenth_db || 0) / 10).toFixed(1)} dB`} | Squelch: ${s.squelch_auto ? `Auto (+${s.effective_squelch_db} dB)` : `${s.squelch_snr_db} dB`}`,
+        `Audio: ${JSON.stringify(state.audioEngine ? state.audioEngine.lastStats : {})}`,
+        `Log File: ${(data && data.log_file) || ""}`,
+        "--- Recent Logs ---",
+        ...((data && data.entries) || []).slice(-40).map((e) => `${e.ts} [${e.level}] ${e.source}: ${e.message}`),
+      ];
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        showToast("Copied diagnostics to clipboard");
+      } catch (_) {
+        showToast("Saved in log file (clipboard unavailable)");
+      }
     });
 
     // Presets & World Presets
@@ -1052,10 +1172,17 @@
     renderWorldPresets();
     if (data.snapshot) applySnapshot(data.snapshot);
 
-    // Start real-time 48 kHz Stereo WebAudio stream
-    state.audioEngine = new StereoPcmPlayer();
+    // Start real-time 48 kHz Stereo Drift-Locked WebAudio stream
+    state.audioEngine = new StereoPcmPlayer((stats, hadNewUnderrun) => {
+      document.getElementById("audioStatus").textContent =
+        `Audio: 48 kHz Stereo • Buf ${stats.bufMs}ms • Underruns ${stats.underruns}`;
+      if (hadNewUnderrun) {
+        reportFrontendLog("WARNING", "webaudio", `Audio buffer underrun (total=${stats.underruns}, buf=${stats.bufMs}ms)`);
+      }
+    });
     state.audioEngine.start();
     window.addEventListener("pointerdown", () => state.audioEngine.start(), { once: true });
+    reportFrontendLog("INFO", "electron", `Renderer ready (${(window.sdradDesktop && window.sdradDesktop.platform) || "web"})`);
 
     // Connect live telemetry SSE stream
     const es = new EventSource("/api/events");

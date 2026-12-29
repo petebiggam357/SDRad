@@ -159,6 +159,10 @@ async function createWindow() {
 
   await mainWindow.loadURL(`${apiBase}/index.html`);
 
+  mainWindow.webContents.on("render-process-gone", (_ev, details) => {
+    process.stderr.write(`[SDRad Electron] Renderer exited: ${details.reason}\n`);
+  });
+
   mainWindow.on("closed", () => {
     mainWindow = null;
   });

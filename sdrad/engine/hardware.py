@@ -436,7 +436,8 @@ class RtlSdrDevice(BaseRFSource):
     RTL2832U DVB-T digital AGC is kept OFF (`0`) to avoid distorting analog radio signals.
     """
 
-    NUM_URBS = 15
+    # 8 x 128 KB URBs (~273 ms USB cushion) avoids saturating Linux xHCI Endpoint-0 I2C writes
+    NUM_URBS = 8
     # Minimum spacing between USB Endpoint-0 I2C tuner writes (R820T PLL settle + RTL2832U I2C bridge)
     CTRL_MIN_INTERVAL_S = 0.055
     # uint16 (I | Q<<8) -> complex64 lookup table: one gather instead of 4 float passes per block

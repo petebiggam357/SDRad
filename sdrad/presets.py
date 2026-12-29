@@ -61,8 +61,9 @@ class RadioSettings:
     squelch_auto: bool = True
     squelch_snr_db: float = 6.0
     hang_time_sec: float = 2.5
-    gain_auto: bool = True
-    gain_tenth_db: int = 297
+    # Manual 32.8 dB avoids R820T hardware DVB-T AGC front-end overload on local FM broadcast bands
+    gain_auto: bool = False
+    gain_tenth_db: int = 328
     sample_rate_hz: int = 1_920_000
     ppm: int = 0
     bias_tee: bool = False
@@ -142,8 +143,8 @@ class UserConfigStore:
             squelch_auto=bool(raw.get("squelch_auto", True)),
             squelch_snr_db=float(raw.get("squelch_snr_db", 6.0)),
             hang_time_sec=float(raw.get("hang_time_sec", 2.5)),
-            gain_auto=bool(raw.get("gain_auto", True)),
-            gain_tenth_db=int(raw.get("gain_tenth_db", 297)),
+            gain_auto=bool(raw.get("gain_auto", False)),
+            gain_tenth_db=int(raw.get("gain_tenth_db", 328)),
             sample_rate_hz=norm_sr,
             ppm=int(raw.get("ppm", 0)),
             # Safety: default bias_tee to persisted value only if explicitly set

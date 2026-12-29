@@ -41,11 +41,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
   - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 38 automated tests.
 
 ### Fixed & Optimized
-- **Cross-Platform Electron Desktop App & Real-Time WebAudio (`electron/`, `sdrad/server.py`)**:
-  - Added full cross-platform Electron desktop frontend (`./sdrad-electron`, `sdrad-electron.bat`, and `electron-builder` configs for Linux `.AppImage`/`.deb`, Windows NSIS `.exe`, and macOS `.dmg`) backed by a zero-dependency local HTTP + SSE + 48 kHz Stereo PCM server (`sdrad.server`) and a Chromium `AudioWorklet` ring player.
+- **Cross-Platform Electron Desktop App, Drift-Locked WebAudio & Diagnostic Logging (`electron/`, `sdrad/server.py`, `sdrad/logging_util.py`)**:
+  - Added full cross-platform Electron desktop frontend (`./sdrad-electron`, `sdrad-electron.bat`, and `electron-builder` configs for Linux `.AppImage`/`.deb`, Windows NSIS `.exe`, and macOS `.dmg`) backed by a zero-dependency local HTTP + `TCP_NODELAY` SSE + 48 kHz Stereo PCM server (`sdrad.server`) and a drift-locking fractional-resampling Chromium `AudioWorklet` ring player (with smooth fade-in/out and live buffer/underrun telemetry).
+  - Added rotating file + in-memory diagnostic logger (`sdrad/logging_util.py`, `~/.config/sdrad/logs/sdrad.log` / `%APPDATA%\sdrad\logs\sdrad.log`), `/api/log` + `/api/logs` endpoints, and a live **Logs** tab with 1-click **Copy Diagnostics** in the Electron app.
   - Added Windows `sdrad-launcher.bat`, `%APPDATA%\sdrad` config path, `tempfile.gettempdir()` fallbacks, Windows `os.add_dll_directory` discovery for Radioconda / PothosSDR / `rtlsdr.dll`, and expanded `README.md` with step-by-step Linux, macOS, and Windows (Zadig) installation & troubleshooting guides.
-- **Adaptive Auto-Squelch (`squelch_auto`)**:
-  - Added mode-aware adaptive Auto-Squelch (on by default) tracking live RF noise-floor spread (`p40 -> p80`) with syllable/flutter holdover and automatic Chatter Scanner threshold synchronization, plus one-click `Auto` toggles in both Electron and PyQt6 UIs.
+- **Adaptive Auto-Squelch (`squelch_auto`) & Optimal R820T Gain**:
+  - Added mode-aware adaptive Auto-Squelch (on by default) using lower-tail RF noise spread (`p40 - p15`, immune to strong neighboring broadcast stations) with syllable/flutter holdover and automatic Chatter Scanner threshold synchronization, plus one-click `Auto` toggles in both Electron and PyQt6 UIs.
+  - Changed default RF gain to `32.8 dB` manual (avoiding R820T hardware DVB-T AGC overload on local FM bands, boosting `88.1 MHz` SNR by `+5.6 dB`) and tuned `RtlSdrDevice` to `8 × 128 KB` URBs (`0` `reg=17` / `0` `reg=05` / `0` `reg=06` I2C errors).
 - **Live Stereo+RDS Audio Smoothness & Responsive UI**:
   - Pinned `OPENBLAS_NUM_THREADS=1`, replaced `scipy.signal.upfirdn` with a strided-BLAS polyphase FIR decimator (`as_strided`), cached the `19 kHz` pilot phasor, and decimated `<2.4 kHz` RDS baseband `÷8` before bit recovery — dropping live locked FM Stereo+RDS block processing on `96.9 MHz` / `88.1 MHz` from `47.1 ms` (138% budget) to `6.0–13.5 ms` (`<40%` of the `34.1 ms` budget) with zero dropped blocks.
   - Removed the controller lock around DSP block execution (`_on_iq_block`), capped spectrum path tessellation to 384 smoothed points, moved USB/SoapySDR discovery to a background Qt worker, and widened the PipeWire/PulseAudio playback cushion to 140 ms with chunk coalescing.

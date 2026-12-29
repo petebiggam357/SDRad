@@ -490,9 +490,11 @@ class DspPipeline:
         inner_parts = [psd_db[margin : mid - dc_half], psd_db[mid + dc_half : n - margin]]
         inner = np.concatenate([p for p in inner_parts if len(p) > 0])
         if len(inner) > 0:
-            p40, p80 = np.percentile(inner, [40, 80])
+            # Estimate noise-floor spread from the lower tail (p40 - p15) so strong neighboring
+            # broadcast stations in the upper percentiles never artificially inflate Auto-Squelch.
+            p15, p40 = np.percentile(inner, [15, 40])
             noise_floor_db = float(p40)
-            spread = max(1.2, min(8.0, float(p80) - noise_floor_db))
+            spread = max(1.0, min(6.0, float(p40 - p15)))
             self._auto_sq_sigma_db = 0.85 * self._auto_sq_sigma_db + 0.15 * spread
         else:
             noise_floor_db = float(np.median(psd_db))
@@ -501,12 +503,12 @@ class DspPipeline:
     def _compute_auto_squelch_db(self) -> float:
         sigma = self._auto_sq_sigma_db
         if self.mode == DemodMode.WFM:
-            return min(9.5, max(3.8, 2.2 + 1.15 * sigma))
+            return min(7.5, max(3.5, 2.0 + 1.10 * sigma))
         if self.mode == DemodMode.NFM:
-            return min(14.0, max(5.5, 3.2 + 1.55 * sigma))
+            return min(12.5, max(5.0, 3.0 + 1.45 * sigma))
         if self.mode == DemodMode.AM:
-            return min(13.5, max(5.0, 3.0 + 1.45 * sigma))
-        return min(11.0, max(4.0, 2.5 + 1.20 * sigma))
+            return min(12.0, max(4.8, 2.8 + 1.35 * sigma))
+        return min(10.0, max(3.8, 2.4 + 1.15 * sigma))
 
     def _apply_agc(self, audio: np.ndarray, target_rms: float = 0.28, max_gain: float = 16.0) -> np.ndarray:
         if len(audio) == 0:

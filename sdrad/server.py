@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import queue
 import signal
+import socket
 import struct
 import sys
 import threading
@@ -27,6 +28,13 @@ from sdrad.engine.controller import RadioController
 from sdrad.engine.decoders import CTCSS_TONES
 from sdrad.engine.scanner import ScanSourceMode
 from sdrad.international import REGIONS, WORLD_PRESETS
+from sdrad.logging_util import (
+    clear_recent_logs,
+    get_log_file_path,
+    get_logger,
+    get_recent_logs,
+    log_frontend_event,
+)
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -419,6 +427,10 @@ def _handle_command(controller: RadioController, payload: dict[str, Any]) -> dic
         controller.clear_decoded_messages()
         return {"ok": True}
 
+    if cmd == "clear_logs":
+        clear_recent_logs()
+        return {"ok": True}
+
     return {"ok": False, "error": f"Unknown command: {cmd}"}
 
 
@@ -495,7 +507,20 @@ class _SdradRequestHandler(BaseHTTPRequestHandler):
             self._send_json(_serialize_snapshot(ctrl, include_spectrum=True))
             return
 
+        if path == "/api/logs":
+            self._send_json(
+                {
+                    "log_file": str(get_log_file_path()),
+                    "entries": get_recent_logs(limit=150),
+                }
+            )
+            return
+
         if path == "/api/events":
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             self.send_response(HTTPStatus.OK)
             self._send_cors()
             self.send_header("Content-Type", "text/event-stream")
@@ -513,6 +538,10 @@ class _SdradRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/audio.pcm":
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             q: queue.Queue[bytes] = queue.Queue(maxsize=24)
             ctrl.add_audio_listener(q)
             self.send_response(HTTPStatus.OK)
@@ -584,17 +613,30 @@ class _SdradRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path != "/api/cmd":
-            self.send_error(HTTPStatus.NOT_FOUND)
-            return
         srv: SdradHttpServer = self.server  # type: ignore[assignment]
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length > 0 else b"{}"
+        if parsed.path == "/api/log":
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                log_frontend_event(
+                    str(payload.get("level", "INFO")),
+                    str(payload.get("source", "electron")),
+                    str(payload.get("message", "")),
+                )
+                self._send_json({"ok": True})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        if parsed.path != "/api/cmd":
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
         try:
             payload = json.loads(raw.decode("utf-8"))
             res = _handle_command(srv.controller, payload if isinstance(payload, dict) else {})
             self._send_json(res)
         except Exception as exc:
+            get_logger("sdrad.server").error("POST /api/cmd error: %s", exc)
             self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 
 

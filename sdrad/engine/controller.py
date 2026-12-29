@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 import queue
 import threading
+import time
 from typing import Callable, Optional
 
 import numpy as np
+
+from sdrad.logging_util import get_logger
 
 from sdrad.bands import (
     DEFAULT_BANDWIDTH_HZ,
@@ -158,6 +161,8 @@ class RadioController:
         self._latest_telemetry: Optional[DspTelemetry] = None
         self._on_chatter_event: Optional[Callable[[ChatterEvent], None]] = None
         self._manual_recording: bool = False
+        self._log = get_logger("sdrad.controller")
+        self._last_overrun_log_ts: float = 0.0
 
     def set_chatter_event_callback(self, cb: Optional[Callable[[ChatterEvent], None]]) -> None:
         self._on_chatter_event = cb
@@ -296,8 +301,17 @@ class RadioController:
                 self.device_label = f"RTL-SDR / Nooelec {src.tuner_name} • Live"
             else:
                 self.device_label = f"{src.tuner_name} • Live"
+            self._log.info(
+                "Opened SDR source uri=%s label=%s sr=%d gain_auto=%s gain=%.1fdB",
+                uri,
+                self.device_label,
+                src.sample_rate_hz,
+                src.gain_auto,
+                src.gain_tenth_db / 10.0,
+            )
             return True, self.device_label
         except Exception as exc:
+            self._log.warning("Failed to open SDR source uri=%s: %s", uri, exc)
             try:
                 src.close()
             except Exception:
@@ -807,12 +821,26 @@ class RadioController:
         # DSP runs WITHOUT the controller lock so the GUI (snapshot/tune/sliders) never waits
         # on a block; DspPipeline has its own short lock guarding configure() vs process_block().
         tune_hz = self.freq_hz
+        t_dsp0 = time.perf_counter()
         audio_48k, telemetry = self.dsp.process_block(
             iq,
             hw_center_hz=hw_center_hz,
             tune_freq_hz=tune_hz,
             sample_rate_hz=sample_rate_hz,
         )
+        dsp_ms = (time.perf_counter() - t_dsp0) * 1000.0
+        budget_ms = (len(iq) / max(1.0, float(sample_rate_hz))) * 1000.0
+        if dsp_ms > budget_ms * 0.90:
+            now_ts = time.monotonic()
+            if now_ts - self._last_overrun_log_ts >= 5.0:
+                self._last_overrun_log_ts = now_ts
+                self._log.warning(
+                    "DSP block took %.1f ms (budget %.1f ms) at %.3f MHz %s",
+                    dsp_ms,
+                    budget_ms,
+                    tune_hz / 1e6,
+                    self.mode.value,
+                )
         with self._lock:
             self._latest_telemetry = telemetry
 

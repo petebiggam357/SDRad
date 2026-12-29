@@ -94,6 +94,21 @@ def test_electron_radio_server_bootstrap_cmd_sse_and_pcm_stream():
         with urllib.request.urlopen(f"{base}/api/audio.pcm", timeout=3.0) as pcm_resp:
             chunk = pcm_resp.read(4096)
             assert len(chunk) == 4096
+
+        # 6. Diagnostic & error logging API (/api/log + /api/logs)
+        log_req = urllib.request.Request(
+            f"{base}/api/log",
+            data=json.dumps({"level": "WARNING", "source": "webaudio", "message": "test diag event"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(log_req, timeout=3.0) as lr:
+            assert json.loads(lr.read().decode("utf-8"))["ok"] is True
+
+        with urllib.request.urlopen(f"{base}/api/logs", timeout=3.0) as lg:
+            logs_data = json.loads(lg.read().decode("utf-8"))
+            assert logs_data["log_file"].endswith("sdrad.log")
+            assert any("test diag event" in e["message"] for e in logs_data["entries"])
     finally:
         server.shutdown_event.set()
         server.shutdown()

@@ -641,6 +641,21 @@ input[type="range"] {
   font-weight: 600;
 }
 
+.lvl-info {
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.lvl-warning {
+  color: var(--amber);
+  font-weight: 700;
+}
+
+.lvl-error {
+  color: var(--red);
+  font-weight: 700;
+}
+
 /* Modal */
 .modal {
   background: transparent;

@@ -57,7 +57,7 @@
 
 | Receiver Family | Backend | Frequency Range | Auto-Detected |
 | :--- | :--- | :--- | :--- |
-| **Nooelec NESDR** (SMArt, SMArt v5, XTR) | Native `librtlsdr.so.2` async (`15 × 128 KB` URBs + coalesced I2C worker) | 24 – 1764 MHz *(0.1 – 28.8 MHz Direct Samp)* | Yes |
+| **Nooelec NESDR** (SMArt, SMArt v5, XTR) | Native `librtlsdr.so.2` async (`8 × 128 KB` URBs + coalesced I2C worker) | 24 – 1764 MHz *(0.1 – 28.8 MHz Direct Samp)* | Yes |
 | **RTL-SDR Blog** (V3 / V4) & Generic RTL2832U | Native `librtlsdr.so.2` async | 24 – 1764 MHz *(HF via Direct Samp / Upconv)* | Yes |
 | **HackRF One** | Zero-pip `libSoapySDR` (`CF32`) | 1 MHz – 6 GHz | Yes |
 | **Airspy** (R2, Mini, HF+ Discovery) | Zero-pip `libSoapySDR` (`CF32`) | 1 kHz – 1.8 GHz *(model dependent)* | Yes |
@@ -315,8 +315,9 @@ Press `/` (or `Ctrl+L`) and type naturally:
 ## First-Time Radio Tips & Troubleshooting
 
 ### Getting Clean Reception
-- **Auto-Squelch (On by default):** Continuously measures the live RF noise-floor spread (`p40 -> p80`) and automatically adapts its opening threshold per mode (`WFM`, `NFM`, `AM`, `SSB/CW`) with syllable/flutter holdover. Uncheck **Auto** next to Squelch at any time for manual `0 dB` (Open) through `+30 dB` control.
-- **RF Gain:** Start on **Auto (AGC)**. If you live close to a powerful local FM broadcast tower and notice ghost signals or distortion, uncheck **Auto** and dial manual RF Gain to **`25–38 dB`**.
+- **Auto-Squelch (On by default):** Continuously measures the live lower-tail RF noise spread (`p40 - p15`) so neighboring broadcast stations never skew the threshold, automatically adapting per mode (`WFM`, `NFM`, `AM`, `SSB/CW`) with syllable/flutter holdover. Uncheck **Auto** next to Squelch at any time for manual `0 dB` (Open) through `+30 dB` control.
+- **RF Gain:** Defaults to **`32.8 dB` manual gain** (the RTL-SDR / Nooelec R820T sweet spot that prevents strong local FM towers from overloading the front-end). Adjust the slider or enable **Auto (AGC)** as needed.
+- **Built-In Error & Diagnostic Logs:** Open the **Logs** tab in the Electron app (or view `~/.config/sdrad/logs/sdrad.log` / `%APPDATA%\sdrad\logs\sdrad.log`) to inspect backend, USB/I2C, DSP, and WebAudio buffer diagnostics or click **Copy Diagnostics**.
 - **Antenna Placement:** Keep telescopic antennas vertical for FM/VHF/UHF and near a window (away from laptops, monitors, and USB-C power bricks).
 - **HF / Shortwave (`< 24 MHz`):** Open **Settings** and enable **Q-ADC Direct Sampling** (Nooelec NESDR v5 / RTL-SDR Blog V3 & V4) or click **Ham It Up (+125 MHz)** if using an upconverter.
 - **4.5V Bias-Tee Safety:** Leave Bias-Tee **OFF** unless you are powering an active LNA/antenna (passive DC-shorted antennas will short the bias rail).
@@ -334,6 +335,7 @@ Press `/` (or `Ctrl+L`) and type naturally:
 | Data | Linux / macOS | Windows |
 | :--- | :--- | :--- |
 | **Settings, Presets & Lockouts** | `~/.config/sdrad/settings.json` | `%APPDATA%\sdrad\settings.json` |
+| **Diagnostic & Error Logs** | `~/.config/sdrad/logs/sdrad.log` | `%APPDATA%\sdrad\logs\sdrad.log` |
 | **WAV Recordings & 15s Clips** | `~/Music/SDRad/` | `%USERPROFILE%\Music\SDRad\` |
 
 ---
@@ -349,6 +351,7 @@ SDRad/
 │   └── renderer/              # High-contrast tabletop radio UI (HTML5 Canvas spectrum/waterfall + AudioWorklet)
 ├── sdrad/
 │   ├── server.py              # Zero-dependency localhost HTTP + 22 FPS SSE + 48 kHz Stereo PCM audio server
+│   ├── logging_util.py        # Rotating file + in-memory diagnostic & error logger (sdrad.log)
 │   ├── international.py       # 7 world regions, regional channel tables & 210+ global presets
 │   ├── chirp_io.py            # CHIRP .csv & SDRad .json preset import/export
 │   ├── bands.py               # Region-aware band builder & universal Quick-Tune parser
