@@ -124,11 +124,14 @@ class FmStereoRdsProcessor:
         self.stereo_enabled: bool = True
 
         self._pilot_phase: float = 0.0
+        self._pilot_cache: tuple[float, int, Optional[np.ndarray]] = (0.0, 0, None)
         self._decim2_offset: int = 0
+        self._rds_decim: int = 8
+        self._rds_decim_offset: int = 0
         self._rds_angle2: complex = 1.0 + 0j
 
-        # RDS bit clock state
-        self._spb: float = self.stage1_rate / _RDS_BITRATE
+        # RDS bit clock state (runs at stage1_rate / _rds_decim = 30 kHz, >12x oversampled)
+        self._spb: float = (self.stage1_rate / float(self._rds_decim)) / _RDS_BITRATE
         self._bit_acc: float = 0.0
         self._first_half_sum: float = 0.0
         self._second_half_sum: float = 0.0
@@ -190,7 +193,8 @@ class FmStereoRdsProcessor:
         rebuild = False
         if stage1_rate is not None and int(stage1_rate) != self.stage1_rate:
             self.stage1_rate = int(stage1_rate)
-            self._spb = self.stage1_rate / _RDS_BITRATE
+            self._spb = (self.stage1_rate / float(self._rds_decim)) / _RDS_BITRATE
+            self._pilot_cache = (0.0, 0, None)
             rebuild = True
         if decim2 is not None and int(decim2) != self.decim2:
             self.decim2 = max(1, int(decim2))
@@ -211,6 +215,7 @@ class FmStereoRdsProcessor:
         self._de_zi_lm.fill(0.0)
         self._de_zi_lr.fill(0.0)
         self._decim2_offset = 0
+        self._rds_decim_offset = 0
         self._rds_angle2 = 1.0 + 0j
         self._bit_acc = 0.0
         self._first_half_sum = 0.0
@@ -378,6 +383,13 @@ class FmStereoRdsProcessor:
                 self._first_half_n = 0
                 self._second_half_n = 0
 
+    def _pilot_phasor(self, step: float, n: int) -> np.ndarray:
+        c_step, c_n, c_vec = self._pilot_cache
+        if c_vec is None or c_step != step or c_n != n:
+            c_vec = np.exp(1j * step * np.arange(n, dtype=np.float64)).astype(np.complex64)
+            self._pilot_cache = (step, n, c_vec)
+        return c_vec
+
     def process_mpx(self, mpx: np.ndarray) -> np.ndarray:
         """Process FM MPX signal at `stage1_rate` into `(N_out, 2)` float32 stereo audio."""
         n = len(mpx)
@@ -385,16 +397,16 @@ class FmStereoRdsProcessor:
             return np.zeros((0, 2), dtype=np.float32)
 
         mpx64 = np.asarray(mpx, dtype=np.float64)
+        mpx32 = mpx64.astype(np.float32, copy=False)
 
-        # 1. Extract 19 kHz pilot tone via analytic complex mixer + narrow LPF
+        # 1. Extract 19 kHz pilot tone via cached complex mixer + narrow LPF
         step = 2.0 * math.pi * 19_000.0 / float(self.stage1_rate)
-        phases = self._pilot_phase + step * np.arange(n, dtype=np.float64)
+        rot19 = np.complex64(complex(math.cos(self._pilot_phase), math.sin(self._pilot_phase)))
+        exp_pos = self._pilot_phasor(step, n) * rot19
         self._pilot_phase = float((self._pilot_phase + step * n) % (2.0 * math.pi))
-        exp_pos = np.exp(1j * phases)
-        exp_neg = np.conj(exp_pos)
 
-        z19 = self._pilot_lpf.filter((mpx64 * exp_neg).astype(np.complex64))
-        mag19 = np.abs(z19).astype(np.float64)
+        z19 = self._pilot_lpf.filter(mpx32 * np.conj(exp_pos))
+        mag19 = np.abs(z19)
         pilot_rms = float(np.mean(mag19))
         self._pilot_locked = pilot_rms > 0.015
 
@@ -404,28 +416,32 @@ class FmStereoRdsProcessor:
         else:
             self._stereo_blend = 0.0
 
-        # Unit-phase locked 19 kHz complex carrier
-        unit_base = z19.astype(np.complex128) / (mag19 + 1e-8)
-        e19 = unit_base * exp_pos
+        # Unit-phase locked 19 kHz complex carrier (complex64)
+        e19 = (z19 / (mag19 + np.float32(1e-8))) * exp_pos
 
-        # 2. Decode 57 kHz RDS subcarrier whenever pilot is locked
+        # 2. Decode 57 kHz RDS subcarrier whenever pilot is locked (decimated ÷8 -> 30 kHz)
         if self._pilot_locked:
-            c57 = np.conj(e19 * e19 * e19)
-            z57 = self._rds_lpf.filter((mpx64 * c57).astype(np.complex64))
-            # Costas-style BPSK phase estimate (handles arbitrary 57 kHz transmitter phase)
-            sq_mean = complex(np.mean(z57.astype(np.complex128) ** 2))
-            if abs(sq_mean) > 1e-10:
-                self._rds_angle2 = 0.80 * self._rds_angle2 + 0.20 * (sq_mean / abs(sq_mean))
-            rot = np.exp(-0.5j * np.angle(self._rds_angle2))
-            rds_bb = (z57.astype(np.complex128) * rot).real
-            self._decode_rds_baseband(rds_bb)
+            e38 = e19 * e19
+            c57 = np.conj(e38 * e19)
+            z57 = self._rds_lpf.filter(mpx32 * c57)
+            z57_sub = z57[self._rds_decim_offset :: self._rds_decim]
+            self._rds_decim_offset = (self._rds_decim - ((n - self._rds_decim_offset) % self._rds_decim)) % self._rds_decim
+            if len(z57_sub) > 0:
+                sq_mean = complex(np.mean(z57_sub.astype(np.complex128) ** 2))
+                if abs(sq_mean) > 1e-10:
+                    self._rds_angle2 = 0.80 * self._rds_angle2 + 0.20 * (sq_mean / abs(sq_mean))
+                rot = np.complex64(np.exp(-0.5j * np.angle(self._rds_angle2)))
+                rds_bb = (z57_sub * rot).real
+                self._decode_rds_baseband(rds_bb)
+        else:
+            e38 = None
 
         # 3. Stereo Matrix: L+R (mono) and 38 kHz coherent demodulated L-R
         lm_de, self._de_zi_lm = signal.lfilter(self._de_b, self._de_a, mpx64, zi=self._de_zi_lm)
         lm_flt = self._lm_lpf.filter(lm_de)
 
         if self._stereo_blend > 0.005:
-            c38 = (e19 * e19).real  # cos(2 * 19kHz phase)
+            c38 = (e38 if e38 is not None else (e19 * e19)).real.astype(np.float64, copy=False)
             lr_raw = 2.0 * mpx64 * c38
             lr_de, self._de_zi_lr = signal.lfilter(self._de_b, self._de_a, lr_raw, zi=self._de_zi_lr)
             lr_flt = self._lr_lpf.filter(lr_de) * self._stereo_blend

@@ -7,6 +7,7 @@ import ctypes.util
 import os
 from pathlib import Path
 import queue
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -67,6 +68,19 @@ class _SoapyLib:
     def __init__(self) -> None:
         # Keep UHD's startup banner ("[INFO] [UHD] linux; GNU C++ ...") out of the terminal
         os.environ.setdefault("UHD_LOG_CONSOLE_LEVEL", "warning")
+        if os.name == "nt" and hasattr(os, "add_dll_directory"):
+            for dll_dir in (
+                Path(__file__).resolve().parents[2],
+                Path(sys.executable).parent,
+                Path.home() / "radioconda" / "Library" / "bin",
+                Path("C:/Radioconda/Library/bin"),
+                Path("C:/Program Files/PothosSDR/bin"),
+            ):
+                if dll_dir.is_dir():
+                    try:
+                        os.add_dll_directory(str(dll_dir))
+                    except OSError:
+                        pass
         self.lib: Optional[ctypes.CDLL] = None
         candidates = list(_SOAPY_LIB_CANDIDATES)
         found = ctypes.util.find_library("SoapySDR")

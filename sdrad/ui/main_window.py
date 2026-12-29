@@ -497,13 +497,19 @@ class MainWindow(QMainWindow):
         self.vol_slider.valueChanged.connect(lambda v: self.controller.set_volume(v / 100.0))
         sliders_col.addWidget(self.vol_slider)
 
-        # Squelch
+        # Squelch (Auto adaptive noise-tracking squelch or manual dB threshold)
         sq_hdr = QHBoxLayout()
         sq_lbl = QLabel("Squelch")
         sq_lbl.setObjectName("SubtleLabel")
-        self.sq_val_lbl = QLabel(f"+{self.controller.settings.squelch_snr_db:.0f} dB")
+        self.sq_auto_cb = QCheckBox("Auto")
+        self.sq_auto_cb.setChecked(self.controller.settings.squelch_auto)
+        self.sq_auto_cb.setToolTip("Automatically adapts squelch threshold to live RF noise floor & mode")
+        self.sq_val_lbl = QLabel(
+            "Auto" if self.controller.settings.squelch_auto else f"+{self.controller.settings.squelch_snr_db:.0f} dB"
+        )
         self.sq_val_lbl.setObjectName("SubtleLabel")
         sq_hdr.addWidget(sq_lbl)
+        sq_hdr.addWidget(self.sq_auto_cb)
         sq_hdr.addStretch(1)
         sq_hdr.addWidget(self.sq_val_lbl)
         sliders_col.addLayout(sq_hdr)
@@ -511,7 +517,9 @@ class MainWindow(QMainWindow):
         self.sq_slider = QSlider(Qt.Orientation.Horizontal)
         self.sq_slider.setRange(0, 30)
         self.sq_slider.setValue(int(round(self.controller.settings.squelch_snr_db)))
-        self.sq_slider.setToolTip("0 dB = Open Squelch; higher = only stronger signals break squelch")
+        self.sq_slider.setEnabled(not self.controller.settings.squelch_auto)
+        self.sq_slider.setToolTip("Uncheck Auto for manual squelch: 0 dB = Open; higher = only stronger signals")
+        self.sq_auto_cb.toggled.connect(self._on_squelch_auto_toggled)
         self.sq_slider.valueChanged.connect(self._on_squelch_changed)
         sliders_col.addWidget(self.sq_slider)
 
@@ -1095,9 +1103,20 @@ class MainWindow(QMainWindow):
     def _on_step_changed(self, idx: int) -> None:
         self._custom_step_hz = self.step_combo.itemData(idx)
 
+    def _on_squelch_auto_toggled(self, checked: bool) -> None:
+        self.sq_slider.setEnabled(not checked)
+        if checked:
+            self.sq_val_lbl.setText("Auto")
+            self.controller.set_squelch(auto=True)
+        else:
+            v = self.sq_slider.value()
+            self.sq_val_lbl.setText("Open" if v == 0 else f"+{v} dB")
+            self.controller.set_squelch(auto=False, snr_db=float(v))
+
     def _on_squelch_changed(self, value: int) -> None:
-        self.sq_val_lbl.setText("Open" if value == 0 else f"+{value} dB")
-        self.controller.set_squelch_snr(float(value))
+        if not self.sq_auto_cb.isChecked():
+            self.sq_val_lbl.setText("Open" if value == 0 else f"+{value} dB")
+            self.controller.set_squelch(auto=False, snr_db=float(value))
 
     def _on_rf_gain_auto_toggled(self, checked: bool) -> None:
         self.rf_slider.setEnabled(not checked)
@@ -1363,6 +1382,10 @@ class MainWindow(QMainWindow):
         self.lockouts_btn.setText(f"Lockouts ({len(self.controller.scanner.lockout_freqs_hz)})")
         self.scanner_status_lbl.setText(snap.scanner_status)
 
+        # Live Auto-Squelch readout
+        if snap.squelch_auto:
+            self.sq_val_lbl.setText(f"Auto (+{snap.effective_squelch_db:.1f} dB)")
+
         # Telemetry -> S-Meter & Spectrum
         if snap.telemetry is not None:
             tel = snap.telemetry
@@ -1384,7 +1407,7 @@ class MainWindow(QMainWindow):
                     tune_freq_hz=snap.freq_hz,
                     bandwidth_hz=snap.bandwidth_hz,
                     noise_floor_db=tel.noise_floor_db,
-                    squelch_threshold_db=snap.squelch_snr_db,
+                    squelch_threshold_db=snap.effective_squelch_db,
                     visible_channels=list(band.channels),
                 )
 

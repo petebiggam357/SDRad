@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
+import tempfile
 from typing import Optional
 
 from sdrad.bands import DemodMode
@@ -35,6 +36,7 @@ class Preset:
 
 def default_starter_presets() -> list[Preset]:
     return [
+        Preset("FM 88.1", 88_100_000, DemodMode.WFM.value, 200_000, "fm"),
         Preset("FM 99.5", 99_500_000, DemodMode.WFM.value, 200_000, "fm"),
         Preset("NOAA WX 1", 162_550_000, DemodMode.NFM.value, 15_000, "wx"),
         Preset("Marine Ch 16", 156_800_000, DemodMode.NFM.value, 15_000, "marine"),
@@ -47,7 +49,7 @@ def default_starter_presets() -> list[Preset]:
 
 @dataclass
 class RadioSettings:
-    freq_hz: int = 99_500_000
+    freq_hz: int = 88_100_000
     band_id: str = "fm"
     region_id: str = "americas"
     sdr_uri: str = "auto"
@@ -56,6 +58,7 @@ class RadioSettings:
     mode: str = DemodMode.WFM.value
     auto_mode: bool = True
     volume: float = 0.70
+    squelch_auto: bool = True
     squelch_snr_db: float = 6.0
     hang_time_sec: float = 2.5
     gain_auto: bool = True
@@ -79,6 +82,8 @@ def _default_config_path() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
     if xdg:
         base = Path(xdg) / "sdrad"
+    elif os.name == "nt" and os.environ.get("APPDATA"):
+        base = Path(os.environ["APPDATA"]) / "sdrad"
     else:
         base = Path.home() / ".config" / "sdrad"
     try:
@@ -88,7 +93,7 @@ def _default_config_path() -> Path:
         probe.unlink(missing_ok=True)
         return base / "settings.json"
     except OSError:
-        fallback = Path("/tmp/sdrad-config")
+        fallback = Path(tempfile.gettempdir()) / "sdrad-config"
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback / "settings.json"
 
@@ -134,6 +139,7 @@ class UserConfigStore:
             mode=str(raw.get("mode", DemodMode.WFM.value)),
             auto_mode=bool(raw.get("auto_mode", True)),
             volume=float(raw.get("volume", 0.70)),
+            squelch_auto=bool(raw.get("squelch_auto", True)),
             squelch_snr_db=float(raw.get("squelch_snr_db", 6.0)),
             hang_time_sec=float(raw.get("hang_time_sec", 2.5)),
             gain_auto=bool(raw.get("gain_auto", True)),

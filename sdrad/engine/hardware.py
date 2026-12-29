@@ -6,8 +6,10 @@ import ctypes
 import ctypes.util
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path
 import queue
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -71,6 +73,20 @@ class _RtlSdrLib:
 
     def __init__(self) -> None:
         self.lib: Optional[ctypes.CDLL] = None
+        if os.name == "nt" and hasattr(os, "add_dll_directory"):
+            for dll_dir in (
+                Path(__file__).resolve().parents[2],
+                Path(sys.executable).parent,
+                Path.home() / "radioconda" / "Library" / "bin",
+                Path("C:/Radioconda/Library/bin"),
+                Path("C:/Program Files/PothosSDR/bin"),
+                Path("C:/Program Files/RTL-SDR"),
+            ):
+                if dll_dir.is_dir():
+                    try:
+                        os.add_dll_directory(str(dll_dir))
+                    except OSError:
+                        pass
         candidates = [
             "librtlsdr.so.2",
             "librtlsdr.so.0",
@@ -905,6 +921,7 @@ class SimulatedRFSource(BaseRFSource):
 
     DEFAULT_STATIONS: tuple[_SimStation, ...] = (
         # FM Broadcast stations (continuous warm chord tones)
+        _SimStation(88_100_000, "WFM", 0.36, 440.0),
         _SimStation(99_500_000, "WFM", 0.35, 440.0),
         _SimStation(101_500_000, "WFM", 0.28, 523.25),
         _SimStation(104_300_000, "WFM", 0.22, 659.25),

@@ -174,3 +174,61 @@ def test_squelch_mutes_pure_noise_and_opens_on_signal():
     assert tel_sig.squelch_open
     assert tel_sig.snr_db > 15.0
     assert len(aud_sig) > 0
+
+
+def test_auto_squelch_adapts_to_noise_and_holds_syllables():
+    fs = 1_920_000
+    rng = np.random.default_rng(19)
+    noise = (rng.normal(0, 0.002, 65_536) + 1j * rng.normal(0, 0.002, 65_536)).astype(np.complex64)
+    dsp = DspPipeline(sample_rate_hz=fs)
+    dsp.configure(mode=DemodMode.NFM, bandwidth_hz=12_500, squelch_auto=True, volume=1.0)
+
+    # Pure noise stays muted under Auto-Squelch
+    for _ in range(3):
+        aud_n, tel_n = dsp.process_block(noise, hw_center_hz=157_050_000, tune_freq_hz=156_800_000)
+    assert tel_n.squelch_auto is True
+    assert 5.5 <= tel_n.effective_squelch_db <= 14.0
+    assert not tel_n.squelch_open
+    assert float(np.max(np.abs(aud_n))) < 1e-4
+
+    # Strong carrier opens Auto-Squelch immediately
+    t = np.arange(65_536, dtype=np.float64) / fs
+    sig = noise + (0.25 * np.exp(1j * 2.0 * math.pi * (-250_000.0) * t)).astype(np.complex64)
+    _, tel_open = dsp.process_block(sig, hw_center_hz=157_050_000, tune_freq_hz=156_800_000)
+    assert tel_open.squelch_open
+
+    # Brief 1-block dip stays open via syllable/flutter holdover, then closes after hold expires
+    _, tel_dip = dsp.process_block(noise, hw_center_hz=157_050_000, tune_freq_hz=156_800_000)
+    assert tel_dip.squelch_open
+    for _ in range(8):
+        _, tel_closed = dsp.process_block(noise, hw_center_hz=157_050_000, tune_freq_hz=156_800_000)
+    assert not tel_closed.squelch_open
+
+
+def test_locked_stereo_rds_65k_block_well_under_realtime_budget():
+    import time
+
+    fs = 1_920_000
+    n = 65_536 * 6
+    t = np.arange(n, dtype=np.float64) / fs
+    mpx = (
+        0.45 * np.sin(2.0 * math.pi * 1000.0 * t)
+        + 0.10 * np.sin(2.0 * math.pi * 19_000.0 * t)
+        + 0.25 * np.sin(2.0 * math.pi * 1000.0 * t) * np.cos(2.0 * math.pi * 38_000.0 * t)
+    )
+    ph = 2.0 * math.pi * 75_000.0 * np.cumsum(mpx) / fs - 2.0 * math.pi * 250_000.0 * t
+    iq = (0.7 * np.exp(1j * ph)).astype(np.complex64)
+
+    dsp = DspPipeline(sample_rate_hz=fs)
+    dsp.configure(mode=DemodMode.WFM, stereo_fm=True, squelch_auto=True)
+    for i in range(2):
+        dsp.process_block(iq[i * 65_536 : (i + 1) * 65_536], 99_750_000, 99_500_000, fs)
+
+    t0 = time.perf_counter()
+    for i in range(2, 6):
+        _, tel = dsp.process_block(iq[i * 65_536 : (i + 1) * 65_536], 99_750_000, 99_500_000, fs)
+    avg_ms = (time.perf_counter() - t0) / 4.0 * 1000.0
+
+    assert tel.rds is not None and tel.rds.pilot_locked
+    # Real-time budget for 65,536 samples @ 1.92 MSps is 34.13 ms
+    assert avg_ms < 18.0, f"Locked Stereo+RDS block took {avg_ms:.1f} ms (budget 34.1 ms)"

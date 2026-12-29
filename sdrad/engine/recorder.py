@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import tempfile
 import threading
 from typing import Optional
 import wave
@@ -12,10 +13,11 @@ import numpy as np
 
 
 def _default_recordings_dir() -> Path:
+    tmp_root = Path(tempfile.gettempdir())
     candidates = [
         Path.home() / "Music" / "SDRad",
         Path.home() / ".local" / "share" / "sdrad" / "recordings",
-        Path("/tmp/sdrad-recordings"),
+        tmp_root / "sdrad-recordings",
     ]
     for p in candidates:
         try:
@@ -23,7 +25,7 @@ def _default_recordings_dir() -> Path:
             return p
         except OSError:
             continue
-    return Path("/tmp")
+    return tmp_root
 
 
 class WavRecorder:

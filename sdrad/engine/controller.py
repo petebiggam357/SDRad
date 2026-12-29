@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import queue
 import threading
 from typing import Callable, Optional
 
@@ -64,7 +65,9 @@ class RadioSnapshot:
     auto_mode: bool
     volume: float
     muted: bool
+    squelch_auto: bool
     squelch_snr_db: float
+    effective_squelch_db: float
     is_recording: bool
     recording_sec: float
     is_replaying: bool
@@ -90,11 +93,13 @@ class RadioController:
         device_index: int = 0,
         sdr_uri: Optional[str] = None,
         region_id: Optional[str] = None,
+        host_audio_enabled: bool = True,
     ) -> None:
         self.config_store = config_store or UserConfigStore()
         self.settings: RadioSettings = self.config_store.load()
         self._force_demo = force_demo
         self._device_index = device_index
+        self._host_audio_enabled = bool(host_audio_enabled)
         self.sdr_uri: str = "sim:demo" if force_demo else (sdr_uri or self.settings.sdr_uri or "auto")
         self.region_id: str = (
             region_id if (region_id and region_id in REGIONS_BY_ID) else self.settings.region_id
@@ -130,6 +135,7 @@ class RadioController:
         self.dsp.configure(
             mode=self.mode,
             bandwidth_hz=self.bandwidth_hz,
+            squelch_auto=self.settings.squelch_auto,
             squelch_threshold_db=self.settings.squelch_snr_db,
             volume=self.settings.volume,
             stereo_fm=self.settings.stereo_fm,
@@ -137,6 +143,9 @@ class RadioController:
             ctcss_squelch_hz=self.settings.ctcss_squelch_hz,
         )
         self.audio = AudioSink(sample_rate=AUDIO_SAMPLE_RATE, channels=2)
+        self._audio_listeners_lock = threading.Lock()
+        self._audio_listeners: list[queue.Queue[bytes]] = []
+        self.retune_seq: int = 0
         self.recorder = WavRecorder(sample_rate=AUDIO_SAMPLE_RATE)
         self.timeshift = TimeshiftBuffer(sample_rate=AUDIO_SAMPLE_RATE, max_seconds=30.0)
         self.decoded_messages: list[DecodedMessage] = []
@@ -242,7 +251,8 @@ class RadioController:
                 self._device_index = device_index
 
             self._open_source()
-            self.audio.start()
+            if self._host_audio_enabled:
+                self.audio.start()
             self._tune_internal(self.freq_hz, force_hw_retune=True)
             assert self.source is not None
             self.source.start_stream(self._on_iq_block)
@@ -373,6 +383,7 @@ class RadioController:
             self.dsp.configure(mode=self.mode, bandwidth_hz=self.bandwidth_hz)
             self.dsp.notify_retune()
             self.audio.flush()
+            self._flush_audio_listeners()
             self._tune_internal(freq_hz)
 
     def quick_tune(self, query: str) -> Optional[TuneTarget]:
@@ -463,12 +474,68 @@ class RadioController:
             self.muted = bool(muted)
             self._sync_dsp_mute()
 
-    def set_squelch_snr(self, snr_db: float) -> None:
+    def set_squelch_snr(self, snr_db: float, auto: bool = False) -> None:
         with self._lock:
             snr_db = max(0.0, min(35.0, float(snr_db)))
+            self.settings.squelch_auto = bool(auto)
             self.settings.squelch_snr_db = snr_db
-            self.dsp.configure(squelch_threshold_db=snr_db)
-            self.scanner.threshold_db = max(2.0, snr_db)
+            self.dsp.configure(squelch_auto=self.settings.squelch_auto, squelch_threshold_db=snr_db)
+            if not self.settings.squelch_auto:
+                self.scanner.threshold_db = max(2.0, snr_db)
+
+    def set_squelch(self, auto: bool, snr_db: Optional[float] = None) -> None:
+        with self._lock:
+            self.settings.squelch_auto = bool(auto)
+            if snr_db is not None:
+                self.settings.squelch_snr_db = max(0.0, min(35.0, float(snr_db)))
+            self.dsp.configure(
+                squelch_auto=self.settings.squelch_auto,
+                squelch_threshold_db=self.settings.squelch_snr_db,
+            )
+            if not self.settings.squelch_auto:
+                self.scanner.threshold_db = max(2.0, self.settings.squelch_snr_db)
+
+    def add_audio_listener(self, q: queue.Queue[bytes]) -> None:
+        with self._audio_listeners_lock:
+            self._audio_listeners.append(q)
+
+    def remove_audio_listener(self, q: queue.Queue[bytes]) -> None:
+        with self._audio_listeners_lock:
+            if q in self._audio_listeners:
+                self._audio_listeners.remove(q)
+
+    def _flush_audio_listeners(self) -> None:
+        self.retune_seq += 1
+        with self._audio_listeners_lock:
+            for q in self._audio_listeners:
+                while True:
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+
+    def _broadcast_pcm(self, audio_48k: np.ndarray) -> None:
+        with self._audio_listeners_lock:
+            if not self._audio_listeners:
+                return
+            listeners = list(self._audio_listeners)
+        arr = np.asarray(audio_48k, dtype=np.float32)
+        if arr.ndim == 1:
+            st = np.column_stack((arr, arr))
+        elif arr.ndim == 2 and arr.shape[1] == 1:
+            st = np.repeat(arr, 2, axis=1)
+        else:
+            st = arr[:, :2]
+        pcm = (np.clip(st, -0.99, 0.99) * 32767.0).astype("<i2").tobytes()
+        for q in listeners:
+            try:
+                q.put_nowait(pcm)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(pcm)
+                except (queue.Empty, queue.Full):
+                    pass
 
     def set_hang_time(self, sec: float) -> None:
         with self._lock:
@@ -720,6 +787,7 @@ class RadioController:
             self.dsp.configure(mode=cand.mode, bandwidth_hz=cand.bandwidth_hz)
             self.dsp.notify_retune()
             self.audio.flush()
+            self._flush_audio_listeners()
             self._tune_internal(cand.freq_hz, force_hw_retune=False)
         if action.unmute_audio is not None:
             self._scanner_mute_override = not action.unmute_audio
@@ -760,15 +828,19 @@ class RadioController:
                 if not self.timeshift.is_replaying:
                     if telemetry.squelch_open or self.mode == DemodMode.WFM:
                         self.timeshift.push_live(audio_48k)
-                    self.audio.write(audio_48k)
+                    out_audio = audio_48k
                 else:
                     rep = self.timeshift.pop_replay(len(audio_48k))
-                    if rep is not None and len(rep) > 0:
-                        self.audio.write(rep)
-                    else:
-                        self.audio.write(audio_48k)
+                    out_audio = rep if (rep is not None and len(rep) > 0) else audio_48k
+                if self._host_audio_enabled:
+                    self.audio.write(out_audio)
+                self._broadcast_pcm(out_audio)
                 if self.recorder.is_recording:
                     self.recorder.write(audio_48k)
+
+            # Keep Chatter Scanner threshold synced with Auto-Squelch when enabled
+            if self.settings.squelch_auto:
+                self.scanner.threshold_db = max(3.8, telemetry.effective_squelch_db)
 
             # Advance chatter scanner state machine
             if self.scanner.is_active:
@@ -815,7 +887,13 @@ class RadioController:
                 auto_mode=self.auto_mode,
                 volume=self.settings.volume,
                 muted=self.muted,
+                squelch_auto=self.settings.squelch_auto,
                 squelch_snr_db=self.settings.squelch_snr_db,
+                effective_squelch_db=(
+                    self._latest_telemetry.effective_squelch_db
+                    if self._latest_telemetry is not None
+                    else self.settings.squelch_snr_db
+                ),
                 is_recording=self.recorder.is_recording,
                 recording_sec=self.recorder.duration_sec,
                 is_replaying=self.timeshift.is_replaying,

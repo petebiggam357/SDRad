@@ -29,11 +29,12 @@ jobs:
       - name: Install dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy PyQt6 pyinstaller
+          python -m pip install numpy scipy PyQt6 sounddevice pyinstaller
 
       - name: Build standalone executable (onefile)
         run: |
           pyinstaller --name SDRad --windowed --onefile \
+            --hidden-import sounddevice \
             --add-data "presets:presets" \
             --add-data "assets:assets" \
             sdrad/main.py

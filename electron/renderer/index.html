@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SDRad — Multi-SDR Radio &amp; World Chatter Scanner</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 1. Top Control Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-name">SDRad</span>
+      </div>
+
+      <div class="control-group">
+        <label class="sr-only" for="sdrSelect">SDR Receiver</label>
+        <select id="sdrSelect" title="Select SDR Receiver (RTL-SDR, SoapySDR, rtl_tcp, Demo)"></select>
+        <button id="refreshSdrBtn" class="btn btn-icon" title="Rescan USB &amp; SoapySDR receivers">&#8635;</button>
+      </div>
+
+      <div class="control-group">
+        <label class="sr-only" for="regionSelect">World Region</label>
+        <select id="regionSelect" title="Switch World Region (updates FM band, channels &amp; 50/75 µs de-emphasis)"></select>
+      </div>
+
+      <form id="quickTuneForm" class="quick-tune">
+        <input
+          id="quickTuneInput"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Type frequency or channel: 96.9, wx 1, ch 16, pmr 8, uhfcb 40, iss (/)"
+        />
+        <button type="submit" class="btn btn-primary">Tune</button>
+      </form>
+
+      <div class="topbar-actions">
+        <button id="simpleViewBtn" class="btn" title="Compact tabletop radio view">Simple View</button>
+        <button id="hwSettingsBtn" class="btn" title="Hardware, Direct Sampling, Upconverter &amp; Bias-Tee">Settings</button>
+      </div>
+    </header>
+
+    <!-- 2. Main Radio Faceplate -->
+    <section class="faceplate">
+      <!-- Left: S-Meter + AF Output -->
+      <div class="meter-panel">
+        <div class="meter-header">
+          <span class="meter-title">SIGNAL</span>
+          <span id="sLabel" class="mono s-label">S0</span>
+          <span id="sqBadge" class="badge badge-muted">MUTED</span>
+        </div>
+        <canvas id="smeterCanvas" width="220" height="84"></canvas>
+        <div class="meter-footer">
+          <span id="snrReadout" class="mono subtle">SNR +0.0 dB</span>
+          <div class="af-wrap">
+            <span class="subtle">AF</span>
+            <div class="af-track"><div id="afFill" class="af-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Center: Digital Frequency Readout, RDS Marquee, Mode & Quick Actions -->
+      <div class="tuner-center">
+        <div class="freq-row">
+          <button id="stepDownBtn" class="btn btn-step" title="Step Down (Left Arrow)">&#9664;</button>
+          <div class="freq-display">
+            <span id="freqMhz" class="mono freq-digits">99.500</span>
+            <span class="mono freq-unit">MHz</span>
+          </div>
+          <button id="stepUpBtn" class="btn btn-step" title="Step Up (Right Arrow)">&#9654;</button>
+        </div>
+
+        <div id="channelBanner" class="channel-banner">FM Broadcast • WFM</div>
+        <div id="rdsMarquee" class="rds-marquee">Listening...</div>
+
+        <div class="mode-row">
+          <button id="autoModeBtn" class="btn btn-pill active" data-auto="true">Auto</button>
+          <button class="btn btn-pill mode-btn" data-mode="WFM">WFM</button>
+          <button class="btn btn-pill mode-btn" data-mode="NFM">NFM</button>
+          <button class="btn btn-pill mode-btn" data-mode="AM">AM</button>
+          <button class="btn btn-pill mode-btn" data-mode="USB">USB</button>
+          <button class="btn btn-pill mode-btn" data-mode="LSB">LSB</button>
+          <button class="btn btn-pill mode-btn" data-mode="CW">CW</button>
+          <select id="stepSelect" class="step-select" title="Tuning Step">
+            <option value="0">Auto Step</option>
+            <option value="1000">1 kHz</option>
+            <option value="5000">5 kHz</option>
+            <option value="6250">6.25 kHz</option>
+            <option value="12500">12.5 kHz</option>
+            <option value="25000">25 kHz</option>
+            <option value="100000">100 kHz</option>
+            <option value="200000">200 kHz</option>
+          </select>
+        </div>
+
+        <div class="action-row">
+          <button id="seekDownBtn" class="btn" title="Seek Previous Active Station">&laquo; Seek</button>
+          <button id="seekUpBtn" class="btn" title="Seek Next Active Station">Seek &raquo;</button>
+          <button id="recBtn" class="btn btn-rec" title="Record 48 kHz Stereo WAV">&#9679; Rec</button>
+          <button id="replayBtn" class="btn" title="Replay last 10 seconds (R)">&#8634; Replay 10s</button>
+          <button id="clipBtn" class="btn" title="Save last 15 seconds to WAV">Save 15s</button>
+          <button id="stereoBtn" class="btn btn-toggle active" title="19 kHz Pilot-Locked FM Stereo">Stereo</button>
+          <button id="nrBtn" class="btn btn-toggle" title="Voice Clarity Noise Reduction (V)">Voice NR</button>
+        </div>
+      </div>
+
+      <!-- Right: Rotary Dial + Sliders -->
+      <div class="controls-right">
+        <div class="dial-wrap" title="Drag or scroll mouse wheel to tune">
+          <canvas id="dialCanvas" width="112" height="112"></canvas>
+          <span class="subtle dial-caption">TUNE DIAL</span>
+        </div>
+
+        <div class="sliders-col">
+          <div class="slider-block">
+            <div class="slider-hdr">
+              <span class="subtle">Volume</span>
+              <button id="muteBtn" class="btn btn-xs" title="Mute / Unmute (M)">Mute</button>
+              <span id="volVal" class="mono subtle">70%</span>
+            </div>
+            <input id="volSlider" type="range" min="0" max="120" value="70" />
+          </div>
+
+          <div class="slider-block">
+            <div class="slider-hdr">
+              <span class="subtle">Squelch</span>
+              <label class="chk-inline"><input id="sqAutoCb" type="checkbox" checked /> Auto</label>
+              <span id="sqVal" class="mono subtle">Auto</span>
+            </div>
+            <input id="sqSlider" type="range" min="0" max="30" value="6" disabled />
+          </div>
+
+          <div class="slider-block">
+            <div class="slider-hdr">
+              <span class="subtle">RF Gain</span>
+              <label class="chk-inline"><input id="rfAutoCb" type="checkbox" checked /> Auto</label>
+              <span id="rfVal" class="mono subtle">AGC</span>
+            </div>
+            <input id="rfSlider" type="range" min="0" max="496" value="297" disabled />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Band Bar -->
+    <nav id="bandBar" class="band-bar" aria-label="Radio Bands"></nav>
+
+    <!-- 4. Interactive Band Scale + Live FFT Spectrum & Phosphor Waterfall -->
+    <section id="spectrumSection" class="spectrum-panel">
+      <canvas id="spectrumCanvas" width="1200" height="220"></canvas>
+    </section>
+
+    <!-- 5. Bottom Radio Decks: Chatter Scanner (left) + Presets / Channels / World / Decoders (right) -->
+    <section class="decks">
+      <!-- Left Deck: Chatter Scanner -->
+      <div class="deck-card scanner-deck">
+        <div class="deck-hdr">
+          <h2>Chatter Scanner</h2>
+          <span id="scannerStatus" class="subtle truncate">Scanner idle</span>
+        </div>
+
+        <div class="scanner-controls">
+          <button id="scanBtn" class="btn btn-primary">&#9654; Scan for Chatter</button>
+          <button id="holdBtn" class="btn" title="Hold on current station (Space)">Hold</button>
+          <button id="nextBtn" class="btn" title="Jump to next active station (N)">Next &raquo;</button>
+          <button id="lockoutBtn" class="btn" title="Lock out noisy frequency (L)">Skip / Lockout</button>
+          <button id="clearLockoutsBtn" class="btn btn-xs">Lockouts (0)</button>
+        </div>
+
+        <div class="scanner-opts">
+          <label class="subtle">Scope
+            <select id="scanSourceSelect">
+              <option value="band">Current Band</option>
+              <option value="presets">My Presets</option>
+              <option value="custom">Custom Range</option>
+            </select>
+          </label>
+          <label class="subtle">Hang
+            <input id="hangInput" type="number" min="0.5" max="10" step="0.5" value="2.5" class="num-sm" /> s
+          </label>
+          <label class="chk-inline subtle"><input id="autoRecCb" type="checkbox" /> Auto-Rec</label>
+        </div>
+
+        <div id="customRangeRow" class="custom-range hidden">
+          <input id="customStartMhz" type="number" step="0.025" value="118.0" class="num-md" />
+          <span class="subtle">to</span>
+          <input id="customEndMhz" type="number" step="0.025" value="136.975" class="num-md" />
+          <span class="subtle">MHz</span>
+          <select id="customModeSelect">
+            <option value="AM">AM</option>
+            <option value="NFM">NFM</option>
+            <option value="WFM">WFM</option>
+          </select>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Time</th><th>Station / Frequency</th><th>Mode</th><th>SNR</th></tr>
+            </thead>
+            <tbody id="chatterTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Right Deck: Tabs -->
+      <div class="deck-card tabs-deck">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn active" data-tab="presets">My Presets</button>
+          <button class="tab-btn" data-tab="channels">Band Channels</button>
+          <button class="tab-btn" data-tab="world">World Presets</button>
+          <button class="tab-btn" data-tab="decoders">Live Decoders</button>
+        </div>
+
+        <!-- Tab 1: My Presets -->
+        <div id="tab-presets" class="tab-pane active">
+          <div class="pane-toolbar">
+            <button id="savePresetBtn" class="btn btn-primary">+ Save Current</button>
+            <button id="importPresetsBtn" class="btn">Import CHIRP CSV</button>
+            <button id="exportPresetsBtn" class="btn">Export CSV</button>
+            <input id="importFileInput" type="file" accept=".csv,.json" class="hidden" />
+          </div>
+          <ul id="presetsList" class="item-list"></ul>
+        </div>
+
+        <!-- Tab 2: Band Channels -->
+        <div id="tab-channels" class="tab-pane">
+          <ul id="channelsList" class="item-list"></ul>
+        </div>
+
+        <!-- Tab 3: World Presets (210+) -->
+        <div id="tab-world" class="tab-pane">
+          <div class="pane-toolbar">
+            <input id="worldSearch" type="text" placeholder="Search 210+ world presets (PMR446, ISS, UHF CB, VOLMET...)" />
+            <select id="worldCatFilter">
+              <option value="">All Categories</option>
+            </select>
+            <button id="loadRegionPackBtn" class="btn">Load Region Pack</button>
+          </div>
+          <ul id="worldList" class="item-list"></ul>
+        </div>
+
+        <!-- Tab 4: Live Decoders -->
+        <div id="tab-decoders" class="tab-pane">
+          <div class="decoder-bar">
+            <span id="ctcssReadout" class="mono">CTCSS: &mdash;</span>
+            <label class="subtle">Tone Squelch
+              <select id="ctcssSelect"><option value="0">Off</option></select>
+            </label>
+            <button id="clearDecodedBtn" class="btn btn-xs">Clear</button>
+          </div>
+          <div id="rdsDetailCard" class="rds-detail">FM RDS: Tune a broadcast FM station to decode Station Name, Genre &amp; RadioText.</div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Time</th><th>Type</th><th>Summary</th><th>Message</th></tr>
+              </thead>
+              <tbody id="decodedTableBody"></tbody>
+            </table>
+          </div>
+          <div id="aptBox" class="apt-box hidden">
+            <span class="subtle">137 MHz NOAA APT Satellite Preview</span>
+            <img id="aptImg" alt="NOAA APT satellite image" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Status Footer -->
+    <footer class="statusbar">
+      <span id="deviceStatus">Connecting...</span>
+      <span id="audioStatus" class="mono subtle">Audio: WebAudio 48 kHz Stereo</span>
+      <span id="toastStatus" class="toast"></span>
+    </footer>
+  </div>
+
+  <!-- Hardware Settings Modal -->
+  <dialog id="hwModal" class="modal">
+    <form method="dialog" id="hwForm" class="modal-card">
+      <div class="modal-hdr">
+        <h3>SDR Hardware Settings</h3>
+        <button type="button" id="closeHwModal" class="btn btn-xs">&times;</button>
+      </div>
+      <div class="form-grid">
+        <label>Sample Rate
+          <select id="hwSampleRate">
+            <option value="1920000">1.92 MSps (Wideband Scan &amp; Exact 48 kHz)</option>
+            <option value="1152000">1.152 MSps (Low CPU &amp; Exact 48 kHz)</option>
+          </select>
+        </label>
+        <label>PPM Correction
+          <input id="hwPpm" type="number" min="-150" max="150" value="0" />
+        </label>
+        <label>Direct Sampling (HF 0.1–24 MHz)
+          <select id="hwDirectSamp">
+            <option value="0">Off (24 – 1764 MHz Normal Tuner)</option>
+            <option value="1">I-ADC Direct Sampling</option>
+            <option value="2">Q-ADC Direct Sampling (Nooelec v5 / Blog V3/V4)</option>
+          </select>
+        </label>
+        <label>HF Upconverter Offset (MHz)
+          <div class="inline-row">
+            <input id="hwUpconvMhz" type="number" min="0" max="500" value="0" />
+            <button type="button" id="hamItUpBtn" class="btn btn-xs">Ham It Up (+125)</button>
+            <button type="button" id="upconvOffBtn" class="btn btn-xs">Off</button>
+          </div>
+        </label>
+        <label>FM De-emphasis
+          <select id="hwDeemph">
+            <option value="75">75 µs (Americas / South Korea)</option>
+            <option value="50">50 µs (Europe / Asia / Australia)</option>
+          </select>
+        </label>
+        <label class="chk-inline">
+          <input id="hwBiasTee" type="checkbox" /> Enable 4.5V Bias-Tee (Active LNA only — keep OFF for passive antennas)
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="cancelHwBtn" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Apply Settings</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

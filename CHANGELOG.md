@@ -38,12 +38,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - **Cross-Platform Audio, Loaders & Packaging**:
   - Stereo `48 kHz` audio upgrade with PipeWire/PulseAudio, `PortAudio`, `sounddevice`, and `pw-play` fallbacks, plus Windows/macOS `.dll`/`.dylib` library search paths and manual `build-packages.yml` PyInstaller workflow (`ubuntu-24.04`, `windows-latest`, `macos-14`).
 - **Developer & Packaging Tooling**:
-  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 34 automated tests.
+  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 38 automated tests.
 
 ### Fixed & Optimized
-- **Smooth Audio & Responsive UI**:
-  - Replaced full-rate stage-1 IIR decimation with a stateful polyphase FIR decimator (`_FirDecimator`), cached NCO phasor tables, and single-pass complex `sosfilt` (cutting DSP CPU time ~3× from ~19.7 ms to ~6.9 ms per block).
+- **Cross-Platform Electron Desktop App & Real-Time WebAudio (`electron/`, `sdrad/server.py`)**:
+  - Added full cross-platform Electron desktop frontend (`./sdrad-electron`, `sdrad-electron.bat`, and `electron-builder` configs for Linux `.AppImage`/`.deb`, Windows NSIS `.exe`, and macOS `.dmg`) backed by a zero-dependency local HTTP + SSE + 48 kHz Stereo PCM server (`sdrad.server`) and a Chromium `AudioWorklet` ring player.
+  - Added Windows `sdrad-launcher.bat`, `%APPDATA%\sdrad` config path, `tempfile.gettempdir()` fallbacks, Windows `os.add_dll_directory` discovery for Radioconda / PothosSDR / `rtlsdr.dll`, and expanded `README.md` with step-by-step Linux, macOS, and Windows (Zadig) installation & troubleshooting guides.
+- **Adaptive Auto-Squelch (`squelch_auto`)**:
+  - Added mode-aware adaptive Auto-Squelch (on by default) tracking live RF noise-floor spread (`p40 -> p80`) with syllable/flutter holdover and automatic Chatter Scanner threshold synchronization, plus one-click `Auto` toggles in both Electron and PyQt6 UIs.
+- **Live Stereo+RDS Audio Smoothness & Responsive UI**:
+  - Pinned `OPENBLAS_NUM_THREADS=1`, replaced `scipy.signal.upfirdn` with a strided-BLAS polyphase FIR decimator (`as_strided`), cached the `19 kHz` pilot phasor, and decimated `<2.4 kHz` RDS baseband `÷8` before bit recovery — dropping live locked FM Stereo+RDS block processing on `96.9 MHz` / `88.1 MHz` from `47.1 ms` (138% budget) to `6.0–13.5 ms` (`<40%` of the `34.1 ms` budget) with zero dropped blocks.
   - Removed the controller lock around DSP block execution (`_on_iq_block`), capped spectrum path tessellation to 384 smoothed points, moved USB/SoapySDR discovery to a background Qt worker, and widened the PipeWire/PulseAudio playback cushion to 140 ms with chunk coalescing.
 - **Zero USB / SoapySDR Collisions & Coalesced I2C Control**:
   - Replaced wildcard `SoapySDRDevice_enumerateStrArgs("")` with targeted USB-VID driver probing and Linux sysfs RTL-SDR descriptor lookup — eliminating `RtApiJack` errors, `[INFO] [UHD]` startup stalls, and `usb_claim_interface error -6` collisions while streaming.
   - Upgraded `RtlSdrDevice` to `15 × 128 KB` async URBs with `_async_ready` startup synchronization, uint16 LUT IQ conversion, and a non-blocking coalescing USB control worker that deduplicates `rtlsdr_set_tuner_gain_mode` writes and retries transient Endpoint-0 `-9` transfers cleanly.
+  - Added `FM 88.1` to default starter presets and demo RF stations, and expanded automated test suite to 38 tests.

@@ -9,6 +9,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 from typing import Optional
 
@@ -138,7 +139,7 @@ class AudioSink:
         if os.environ.get("PULSE_SERVER"):
             return True
         # macOS CoreAudio is available without XDG_RUNTIME_DIR
-        if os.uname().sysname == "Darwin":
+        if sys.platform == "darwin":
             return True
         return False
 
