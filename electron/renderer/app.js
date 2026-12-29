@@ -635,7 +635,8 @@
     }
 
     document.getElementById("freqMhz").textContent = snap.freq_mhz;
-    document.getElementById("channelBanner").textContent = `${snap.channel_name}   •   ${snap.mode}`;
+    const modeLabel = snap.mode === "WFM" ? (snap.stereo_fm ? "FM Stereo" : "FM Mono") : snap.mode;
+    document.getElementById("channelBanner").textContent = `${snap.channel_name}   •   ${modeLabel}`;
     document.getElementById("deviceStatus").textContent = snap.device_label;
 
     // Band highlight
@@ -644,9 +645,16 @@
       renderBandChannels();
     }
 
-    // Mode buttons
+    // Mode buttons (distinguish FM Stereo vs FM Mono)
     document.getElementById("autoModeBtn").classList.toggle("active", !!snap.auto_mode);
-    document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === snap.mode));
+    document.querySelectorAll(".mode-btn").forEach((b) => {
+      if (b.dataset.mode === "WFM") {
+        const wantStereo = b.dataset.stereo === "true";
+        b.classList.toggle("active", snap.mode === "WFM" && !!snap.stereo_fm === wantStereo);
+      } else {
+        b.classList.toggle("active", b.dataset.mode === snap.mode);
+      }
+    });
 
     // Rec / Replay / Stereo / NR
     const recBtn = document.getElementById("recBtn");
@@ -846,7 +854,11 @@
 
     document.getElementById("autoModeBtn").addEventListener("click", () => apiCmd("set_mode", { auto_mode: true }));
     document.querySelectorAll(".mode-btn").forEach((b) =>
-      b.addEventListener("click", () => apiCmd("set_mode", { mode: b.dataset.mode }))
+      b.addEventListener("click", () => {
+        const payload = { mode: b.dataset.mode };
+        if (b.dataset.mode === "WFM") payload.stereo_fm = b.dataset.stereo === "true";
+        apiCmd("set_mode", payload);
+      })
     );
 
     document.getElementById("volSlider").addEventListener("input", (e) =>

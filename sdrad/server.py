@@ -263,6 +263,8 @@ def _handle_command(controller: RadioController, payload: dict[str, Any]) -> dic
         return {"ok": True, "bands": _serialize_bands(rid)}
 
     if cmd == "set_mode":
+        if "stereo_fm" in payload:
+            controller.set_stereo_fm(bool(payload["stereo_fm"]))
         if payload.get("auto_mode") is True:
             controller.set_mode(controller.mode, auto_mode=True)
         else:

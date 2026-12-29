@@ -216,7 +216,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(APP_STYLESHEET)
 
         self._band_buttons: dict[str, QPushButton] = {}
-        self._mode_buttons: dict[DemodMode, QPushButton] = {}
+        self._mode_buttons: dict[tuple[DemodMode, Optional[bool]], QPushButton] = {}
         self._custom_step_hz: Optional[int] = None
         self._simple_view: bool = controller.settings.simple_view
         self._last_history_count: int = -1
@@ -339,13 +339,25 @@ class MainWindow(QMainWindow):
         self.auto_mode_btn.toggled.connect(self._on_auto_mode_toggled)
         mode_grid.addWidget(self.auto_mode_btn, 0, 0)
 
-        modes = [DemodMode.WFM, DemodMode.NFM, DemodMode.AM, DemodMode.USB, DemodMode.LSB, DemodMode.CW]
-        for idx, m in enumerate(modes):
-            btn = QPushButton(m.value)
+        mode_specs: list[tuple[str, DemodMode, Optional[bool]]] = [
+            ("FMS", DemodMode.WFM, True),
+            ("FM", DemodMode.WFM, False),
+            ("NFM", DemodMode.NFM, None),
+            ("AM", DemodMode.AM, None),
+            ("USB", DemodMode.USB, None),
+            ("LSB", DemodMode.LSB, None),
+            ("CW", DemodMode.CW, None),
+        ]
+        for idx, (lbl, m, st) in enumerate(mode_specs):
+            btn = QPushButton(lbl)
             btn.setObjectName("ModeButton")
             btn.setCheckable(True)
-            btn.clicked.connect(lambda checked, mode=m: self._on_mode_clicked(mode))
-            self._mode_buttons[m] = btn
+            if lbl == "FMS":
+                btn.setToolTip("Wideband FM Stereo (19 kHz pilot + 38 kHz L-R + RDS)")
+            elif lbl == "FM":
+                btn.setToolTip("Wideband FM Mono (cleaner on weak/distant FM stations)")
+            btn.clicked.connect(lambda checked, mode=m, stereo=st: self._on_mode_clicked(mode, stereo))
+            self._mode_buttons[(m, st)] = btn
             r = (idx + 1) // 4
             c = (idx + 1) % 4
             mode_grid.addWidget(btn, r, c)
@@ -1084,8 +1096,11 @@ class MainWindow(QMainWindow):
         self.controller.auto_mode = checked
         self.controller.settings.auto_mode = checked
 
-    def _on_mode_clicked(self, mode: DemodMode) -> None:
+    def _on_mode_clicked(self, mode: DemodMode, stereo: Optional[bool] = None) -> None:
         self.auto_mode_btn.setChecked(False)
+        if stereo is not None:
+            self.stereo_btn.setChecked(stereo)
+            self.controller.set_stereo_fm(stereo)
         self.controller.set_mode(mode, auto_mode=False)
 
     def _on_quick_tune(self) -> None:
@@ -1304,13 +1319,17 @@ class MainWindow(QMainWindow):
 
         # Frequency & Channel Banner
         self.freq_label.setText(format_freq_mhz(snap.freq_hz))
-        self.channel_banner.setText(f"{snap.channel_name}   •   {snap.mode.value}")
+        mode_lbl = ("FM Stereo" if snap.stereo_fm else "FM Mono") if snap.mode == DemodMode.WFM else snap.mode.value
+        self.channel_banner.setText(f"{snap.channel_name}   •   {mode_lbl}")
 
         # Active Band & Mode buttons
         for bid, btn in self._band_buttons.items():
             btn.setChecked(bid == snap.band_id)
-        for m, btn in self._mode_buttons.items():
-            btn.setChecked(m == snap.mode)
+        for (m, st), btn in self._mode_buttons.items():
+            if st is None:
+                btn.setChecked(m == snap.mode)
+            else:
+                btn.setChecked(m == snap.mode and snap.stereo_fm == st)
 
         # Record & Replay buttons
         if snap.is_recording:
