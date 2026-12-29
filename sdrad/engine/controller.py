@@ -24,6 +24,7 @@ from sdrad.bands import (
     parse_quick_tune,
 )
 from sdrad.chirp_io import export_presets_chirp_csv, export_presets_json, import_presets_file
+from sdrad.engine.adsb import ADSB_FREQ_HZ, ADSB_SAMPLE_RATE_HZ, AdsbDecoder
 from sdrad.engine.audio import AudioSink
 from sdrad.engine.decoders import DecodedMessage
 from sdrad.engine.dsp import AUDIO_SAMPLE_RATE, DspPipeline, DspTelemetry
@@ -151,6 +152,9 @@ class RadioController:
         self.retune_seq: int = 0
         self.recorder = WavRecorder(sample_rate=AUDIO_SAMPLE_RATE)
         self.timeshift = TimeshiftBuffer(sample_rate=AUDIO_SAMPLE_RATE, max_seconds=30.0)
+        self.adsb = AdsbDecoder(expiry_sec=90.0)
+        self.app_mode: str = "radio"  # "radio" or "adsb"
+        self._saved_radio_state: Optional[tuple[int, DemodMode, str, int]] = None
         self.decoded_messages: list[DecodedMessage] = []
         self.scanner = ChatterScanner(
             threshold_db=max(2.0, self.settings.squelch_snr_db),
@@ -617,6 +621,41 @@ class RadioController:
             else:
                 export_presets_chirp_csv(self.settings.presets, path)
 
+    def set_app_mode(self, mode: str) -> str:
+        """Switch seamlessly between normal 'radio' listening and 1090 MHz 'adsb' aircraft tracking."""
+        target = "adsb" if str(mode).strip().lower() == "adsb" else "radio"
+        with self._lock:
+            if target == self.app_mode:
+                return self.app_mode
+            if target == "adsb":
+                if self.scanner.is_active:
+                    self.scanner.stop()
+                self._saved_radio_state = (self.freq_hz, self.mode, self.band_id, self.settings.sample_rate_hz)
+                self.app_mode = "adsb"
+                self.audio.flush()
+                self._flush_audio_listeners()
+                if self.source is not None:
+                    self.source.set_sample_rate(ADSB_SAMPLE_RATE_HZ)
+                    self.source.set_center_freq(ADSB_FREQ_HZ)
+                self._log.info("Switched to ADS-B 1090 MHz Aircraft Radar mode (2.0 MSps)")
+            else:
+                self.app_mode = "radio"
+                saved = self._saved_radio_state
+                self._saved_radio_state = None
+                sr = saved[3] if saved else self.settings.sample_rate_hz
+                if self.source is not None:
+                    self.source.set_sample_rate(sr)
+                self.dsp.configure(sample_rate_hz=sr)
+                if saved is not None:
+                    self.tune(saved[0], mode=saved[1], band_id=saved[2], stop_scanner=True)
+                else:
+                    self._tune_internal(self.freq_hz, force_hw_retune=True)
+                self._log.info("Switched back to Radio mode (%.3f MHz %s)", self.freq_hz / 1e6, self.mode.value)
+            return self.app_mode
+
+    def clear_adsb(self) -> None:
+        self.adsb.clear()
+
     def clear_decoded_messages(self) -> None:
         with self._lock:
             self.decoded_messages.clear()
@@ -818,6 +857,10 @@ class RadioController:
                     pass
 
     def _on_iq_block(self, iq: np.ndarray, hw_center_hz: int, sample_rate_hz: int) -> None:
+        if self.app_mode == "adsb":
+            self.adsb.process_iq(iq)
+            return
+
         # DSP runs WITHOUT the controller lock so the GUI (snapshot/tune/sliders) never waits
         # on a block; DspPipeline has its own short lock guarding configure() vs process_block().
         tune_hz = self.freq_hz

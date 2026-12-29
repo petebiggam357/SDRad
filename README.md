@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.0.1--alpha-38bdf8?style=for-the-badge" alt="Version 0.0.1-alpha" /></a>
-  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-38%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
+  <a href=".github/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-41%20tests%20passing-22c55e?style=for-the-badge" alt="Tests Passing" /></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Win%20%7C%20macOS-1c2635?style=for-the-badge" alt="Cross-Platform Electron &amp; PyQt6" />
   <img src="https://img.shields.io/badge/SDR-RTL--SDR%20%7C%20SoapySDR%20%7C%20rtl__tcp-f59e0b?style=for-the-badge" alt="Multi-SDR Support" />
   <img src="https://img.shields.io/badge/presets-7%20World%20Regions%20%2B%20HF%2FSat-38bdf8?style=for-the-badge" alt="World Presets" />
@@ -13,7 +13,7 @@
 
 <p align="center">
   <strong>Plug in any SDR, pick your region, type a channel or hit Scan for Chatter, and listen like a normal radio.</strong><br/>
-  Cross-Platform Electron &amp; PyQt6 Apps • Adaptive Auto-Squelch • Nooelec / RTL-SDR / SoapySDR / rtl_tcp • FM Stereo + RDS • APRS / SAME / APT • 210+ World Presets
+  Cross-Platform Electron &amp; PyQt6 Apps • Adaptive Auto-Squelch • 1090 MHz ADS-B Aircraft Radar • Nooelec / RTL-SDR / SoapySDR / rtl_tcp • FM Stereo + RDS • 210+ World Presets
 </p>
 
 ---
@@ -47,7 +47,7 @@
 | **International Use** | Manual FM range & de-emphasis edits | One-click **7 World Regions** (`50/75 µs`, Japan Wide-FM, PMR446, AU UHF CB 80ch) |
 | **Audio Path** | Variable resample glitches | Strided-BLAS polyphase FIR + exact `48 kHz` stereo, **FM Stereo + RDS**, & **Voice Clarity NR** |
 | **Missed Chatter** | Lost forever if `Rec` was off | Rolling **30s Timeshift** (`↺ Replay 10s` & `Save 15s` WAV clip) |
-| **Digital Modes** | Virtual audio cables + CLI tools | Built-in **CTCSS**, **APRS/ISS**, **NOAA SAME**, & **137 MHz APT** decoders |
+| **Digital Modes** | Virtual audio cables + CLI tools | Built-in **1090 MHz ADS-B Aircraft Radar**, **CTCSS**, **APRS/ISS**, **NOAA SAME**, & **137 MHz APT** |
 | **Frequency Lists** | Manual entry | One-click **CHIRP `.csv` & `.json` Import/Export** + sample packs |
 | **Multi-SDR Switching** | Restart or re-bind streams | Live top-bar dropdown across **RTL-SDR**, **SoapySDR**, **`rtl_tcp`**, & **Demo** |
 
@@ -364,6 +364,7 @@ SDRad/
 │   │   ├── rds_stereo.py      # 19 kHz pilot-locked FM Stereo + decimated 57 kHz RDS/RBDS (PI/PS/RT/PTY)
 │   │   ├── timeshift.py       # 30s Replay/Clip ring buffer, impulse blanker & Wiener voice denoiser
 │   │   ├── decoders.py        # CTCSS detector, AFSK1200 APRS, NOAA SAME alerts & 137 MHz APT image
+│   │   ├── adsb.py            # 1090 MHz Mode-S DF17/DF18 ADS-B decoder (CRC-24 FEC, CPR lat/lon, velocity)
 │   │   ├── dsp.py             # Strided-BLAS polyphase FIR, Auto-Squelch, WFM/NFM/AM/USB/LSB/CW, Welch FFT
 │   │   ├── audio.py           # Cross-platform stereo audio (PipeWire/Pulse/PortAudio/sounddevice)
 │   │   ├── recorder.py        # Thread-safe 48 kHz 16-bit stereo WAV recorder
@@ -381,14 +382,14 @@ SDRad/
 ├── .github/workflows/
 │   ├── ci.yml                 # Headless Ubuntu 24.04 pytest CI workflow
 │   └── build-packages.yml     # Manual cross-platform PyInstaller build workflow (Linux/Win/macOS)
-└── tests/                     # 38 unit, DSP, Auto-Squelch, RDS, decoder, Electron, multi-SDR & UI tests
+└── tests/                     # 41 unit, DSP, ADS-B 1090, Auto-Squelch, RDS, decoder, Electron, multi-SDR & UI tests
 ```
 
 ---
 
 ## Verification & Tests
 
-Run the full automated test suite (38 tests covering Adaptive Auto-Squelch, locked Stereo+RDS real-time DSP budgets, Electron HTTP/SSE/PCM server, FM Stereo + RDS CRC-10/PS/RT, CTCSS, APRS/ISS AFSK1200, NOAA SAME alerts, 137 MHz APT image decoding, 30s Timeshift Replay, Voice Clarity NR, CHIRP `.csv` import/export, international regions, multi-SDR discovery & `rtl_tcp`, live RTL-SDR async streaming, and offscreen PyQt6 UI verification):
+Run the full automated test suite (41 tests covering 1090 MHz Mode-S ADS-B decoding & CPR lat/lon, Adaptive Auto-Squelch, locked Stereo+RDS real-time DSP budgets, Electron HTTP/SSE/PCM server, FM Stereo + RDS CRC-10/PS/RT, CTCSS, APRS/ISS AFSK1200, NOAA SAME alerts, 137 MHz APT image decoding, 30s Timeshift Replay, Voice Clarity NR, CHIRP `.csv` import/export, international regions, multi-SDR discovery & `rtl_tcp`, live RTL-SDR async streaming, and offscreen PyQt6 UI verification):
 
 ```bash
 QT_QPA_PLATFORM=offscreen PYTHONPATH=. pytest -v

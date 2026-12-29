@@ -101,10 +101,25 @@ class SettingsDialog(QDialog):
 
         # Sample rate
         self.rate_combo = QComboBox()
-        self.rate_combo.addItem("1.92 MSps (Wideband Scan & Exact 48 kHz Audio)", 1_920_000)
-        self.rate_combo.addItem("1.152 MSps (Low CPU / Exact 48 kHz Audio)", 1_152_000)
-        if controller.settings.sample_rate_hz < 1_500_000:
-            self.rate_combo.setCurrentIndex(1)
+        sample_rates = [
+            ("0.24 MSps (240 kHz — Ultra-Low CPU, Exact 48 kHz)", 240_000),
+            ("0.96 MSps (960 kHz — Low CPU, Exact 48 kHz)", 960_000),
+            ("1.024 MSps (Classic RTL-SDR / CubicSDR)", 1_024_000),
+            ("1.152 MSps (Low CPU, Exact 48 kHz)", 1_152_000),
+            ("1.44 MSps (Balanced, Exact 48 kHz)", 1_440_000),
+            ("1.92 MSps (Default Wideband, Exact 48 kHz)", 1_920_000),
+            ("2.048 MSps (CubicSDR / SDR# Standard)", 2_048_000),
+            ("2.40 MSps (Max Clean Wideband, Exact 48 kHz)", 2_400_000),
+            ("2.56 MSps (High Wideband)", 2_560_000),
+            ("2.88 MSps (Max RTL-SDR, Exact 48 kHz)", 2_880_000),
+        ]
+        cur_sr = controller.settings.sample_rate_hz
+        best_idx = 5
+        for i, (lbl, sr) in enumerate(sample_rates):
+            self.rate_combo.addItem(lbl, sr)
+            if sr == cur_sr:
+                best_idx = i
+        self.rate_combo.setCurrentIndex(best_idx)
         form.addRow("Sample Rate:", self.rate_combo)
 
         # Gain

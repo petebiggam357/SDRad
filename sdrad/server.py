@@ -139,6 +139,8 @@ def _serialize_snapshot(controller: RadioController, include_spectrum: bool = Tr
 
     s = controller.settings
     return {
+        "app_mode": controller.app_mode,
+        "adsb": controller.adsb.snapshot() if controller.app_mode == "adsb" else None,
         "freq_hz": snap.freq_hz,
         "freq_mhz": format_freq_mhz(snap.freq_hz),
         "hw_center_hz": snap.hw_center_hz,
@@ -423,6 +425,14 @@ def _handle_command(controller: RadioController, payload: dict[str, Any]) -> dic
             upconverter_offset_hz=int(payload.get("upconverter_offset_hz", controller.settings.upconverter_offset_hz)),
             deemphasis_us=int(payload.get("deemphasis_us", controller.settings.deemphasis_us)),
         )
+        return {"ok": True}
+
+    if cmd == "set_app_mode":
+        mode = controller.set_app_mode(str(payload.get("mode", "radio")))
+        return {"ok": True, "app_mode": mode}
+
+    if cmd == "clear_adsb":
+        controller.clear_adsb()
         return {"ok": True}
 
     if cmd == "clear_decoded":

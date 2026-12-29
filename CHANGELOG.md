@@ -38,9 +38,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 - **Cross-Platform Audio, Loaders & Packaging**:
   - Stereo `48 kHz` audio upgrade with PipeWire/PulseAudio, `PortAudio`, `sounddevice`, and `pw-play` fallbacks, plus Windows/macOS `.dll`/`.dylib` library search paths and manual `build-packages.yml` PyInstaller workflow (`ubuntu-24.04`, `windows-latest`, `macos-14`).
 - **Developer & Packaging Tooling**:
-  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 38 automated tests.
+  - GitHub Actions CI (`ubuntu-24.04` headless `pytest`), MIT `LICENSE`, `udev/99-sdrad-rtlsdr.rules`, `scripts/install-desktop.sh`, `assets/icon.svg`, and 41 automated tests.
 
 ### Fixed & Optimized
+- **1090 MHz ADS-B Mode-S Aircraft Radar Mode (`sdrad/engine/adsb.py`, Electron Radar Scope)**:
+  - Added one-click **`Radio | ✈ ADS-B 1090`** mode switcher in the top bar that seamlessly switches hardware to `1090.0 MHz` at `2.0 MSps` (exact `0.5 µs` Mode-S chip rate) and restores your previous radio station and sample rate when switching back.
+  - Built zero-pip vectorized Mode-S DF17/DF18 decoder with exact 24-bit CRC (`0xFFF409`) + 1-bit FEC, ICAO24, Callsign (TC 1–4), Barometric Altitude & Global Even/Odd CPR Lat/Lon (TC 9–18), and Ground Speed / Heading / Vertical Rate (TC 19), plus realistic moving flights in `--demo` mode.
+  - Built a self-contained offline PPI Aviation Radar Scope (altitude-colored aircraft chevrons, flight trails, range rings, live sortable aircraft table, selected telemetry card, and 1090 MHz gain control) in the Electron app.
+- **Explicit FM Stereo / FM Mono Mode Buttons & Always-Visible Device Settings**:
+  - Added first-class **`FM Stereo`** / **`FM Mono`** (`FMS` / `FM`) mode buttons in both Electron and PyQt6, kept **`⚙ Device Settings`** (`Ctrl+,`) always visible with full device/gain/`rtl_tcp`/SoapySDR controls inside one modal (removing unsupported `window.prompt()`).
 - **Cross-Platform Electron Desktop App, Drift-Locked WebAudio & Diagnostic Logging (`electron/`, `sdrad/server.py`, `sdrad/logging_util.py`)**:
   - Added full cross-platform Electron desktop frontend (`./sdrad-electron`, `sdrad-electron.bat`, and `electron-builder` configs for Linux `.AppImage`/`.deb`, Windows NSIS `.exe`, and macOS `.dmg`) backed by a zero-dependency local HTTP + `TCP_NODELAY` SSE + 48 kHz Stereo PCM server (`sdrad.server`) and a drift-locking fractional-resampling Chromium `AudioWorklet` ring player (with smooth fade-in/out and live buffer/underrun telemetry).
   - Added rotating file + in-memory diagnostic logger (`sdrad/logging_util.py`, `~/.config/sdrad/logs/sdrad.log` / `%APPDATA%\sdrad\logs\sdrad.log`), `/api/log` + `/api/logs` endpoints, and a live **Logs** tab with 1-click **Copy Diagnostics** in the Electron app.

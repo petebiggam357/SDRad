@@ -18,6 +18,12 @@
     lastPresetHash: "",
     lastHistoryHash: "",
     lastDecodedHash: "",
+    appMode: "radio",
+    adsbRangeNm: 100,
+    selectedIcao: null,
+    radarSweepAngle: 0,
+    radarAircraftPts: [],
+    lastAdsbHash: "",
   };
 
   // --- 48 kHz Stereo Drift-Locked AudioWorklet Player (gapless Chromium real-time audio thread) ---
@@ -529,6 +535,225 @@
     ctx.restore();
   }
 
+  // --- ADS-B 1090 MHz PPI Aviation Radar Scope ---
+  function altColor(altFt) {
+    if (altFt == null) return "#98abc2";
+    if (altFt < 10000) return "#38bdf8";   // Low / Approach
+    if (altFt < 25000) return "#22c55e";   // Mid climb/descent
+    return "#f59e0b";                       // High cruise FL250+
+  }
+
+  function drawRadar(adsb) {
+    const c = document.getElementById("radarCanvas");
+    if (!c) return;
+    const rect = c.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const tw = Math.round(rect.width * dpr);
+    const th = Math.round(rect.height * dpr);
+    if (c.width !== tw || c.height !== th) {
+      c.width = tw;
+      c.height = th;
+    }
+
+    const ctx = c.getContext("2d");
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const w = rect.width;
+    const h = rect.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const maxR = Math.min(w, h) * 0.44;
+    const rangeNm = state.adsbRangeNm || 100;
+
+    ctx.fillStyle = "#0a1017";
+    ctx.fillRect(0, 0, w, h);
+
+    // Concentric range rings (25%, 50%, 75%, 100%)
+    ctx.strokeStyle = "#1b2a3c";
+    ctx.lineWidth = 1;
+    ctx.font = "10.5px monospace";
+    ctx.fillStyle = "#6c829d";
+    ctx.textAlign = "left";
+    for (let ring = 1; ring <= 4; ring++) {
+      const r = (maxR * ring) / 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      const nm = Math.round((rangeNm * ring) / 4);
+      ctx.fillText(`${nm} NM`, cx + 4, cy - r + 12);
+    }
+
+    // Crosshairs & compass labels
+    ctx.strokeStyle = "#162231";
+    ctx.beginPath();
+    ctx.moveTo(cx - maxR, cy);
+    ctx.lineTo(cx + maxR, cy);
+    ctx.moveTo(cx, cy - maxR);
+    ctx.lineTo(cx, cy + maxR);
+    ctx.stroke();
+    ctx.fillStyle = "#98abc2";
+    ctx.textAlign = "center";
+    ctx.fillText("N", cx, cy - maxR - 6);
+    ctx.fillText("S", cx, cy + maxR + 14);
+    ctx.fillText("E", cx + maxR + 10, cy + 4);
+    ctx.fillText("W", cx - maxR - 10, cy + 4);
+
+    // Subtle rotating radar sweep (respects reduced motion)
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      state.radarSweepAngle = (state.radarSweepAngle + 0.045) % (Math.PI * 2);
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.22)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(state.radarSweepAngle) * maxR, cy + Math.sin(state.radarSweepAngle) * maxR);
+      ctx.stroke();
+    }
+
+    const list = (adsb && adsb.aircraft) || [];
+    const positioned = list.filter((a) => a.lat !== null && a.lon !== null);
+    state.radarAircraftPts = [];
+
+    if (positioned.length === 0) {
+      ctx.fillStyle = "#98abc2";
+      ctx.font = "13px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        "Listening on 1090.0 MHz (2.0 MSps) for Mode-S ADS-B aircraft...",
+        cx,
+        cy + 28
+      );
+      ctx.restore();
+      return;
+    }
+
+    // Center scope on mean position of tracked traffic so aircraft stay framed automatically
+    let sumLat = 0;
+    let sumLon = 0;
+    for (const a of positioned) {
+      sumLat += a.lat;
+      sumLon += a.lon;
+    }
+    const refLat = sumLat / positioned.length;
+    const refLon = sumLon / positioned.length;
+    const cosLat = Math.max(0.2, Math.cos((refLat * Math.PI) / 180));
+    const nmToPx = maxR / rangeNm;
+    const toXY = (lat, lon) => ({
+      x: cx + (lon - refLon) * 60.0 * cosLat * nmToPx,
+      y: cy - (lat - refLat) * 60.0 * nmToPx,
+    });
+
+    for (const a of positioned) {
+      const col = altColor(a.altitude_ft);
+      const isSel = a.icao === state.selectedIcao;
+
+      // Breadcrumb trail
+      if (a.trail && a.trail.length > 1) {
+        ctx.strokeStyle = isSel ? "rgba(230, 237, 245, 0.65)" : "rgba(56, 189, 248, 0.28)";
+        ctx.lineWidth = isSel ? 1.8 : 1.1;
+        ctx.beginPath();
+        a.trail.forEach((pt, idx) => {
+          const p = toXY(pt[0], pt[1]);
+          if (idx === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        ctx.stroke();
+      }
+
+      const p = toXY(a.lat, a.lon);
+      state.radarAircraftPts.push({ icao: a.icao, x: p.x, y: p.y });
+
+      // Directional aircraft chevron
+      const hdgRad = ((a.heading_deg || 0) * Math.PI) / 180;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(hdgRad);
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.lineTo(6, 6);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(-6, 6);
+      ctx.closePath();
+      ctx.fillStyle = isSel ? "#f0f6fc" : col;
+      ctx.fill();
+      if (isSel) {
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Aviation data tag
+      const call = a.callsign || a.icao;
+      const altTxt = a.altitude_ft != null ? (a.altitude_ft >= 18000 ? `FL${Math.round(a.altitude_ft / 100)}` : `${a.altitude_ft}ft`) : "—";
+      const spdTxt = a.speed_kt != null ? `${Math.round(a.speed_kt)}kt` : "";
+      const vrArrow = a.vrate_fpm > 250 ? "↑" : a.vrate_fpm < -250 ? "↓" : "";
+      ctx.font = "11px monospace";
+      ctx.textAlign = "left";
+      ctx.fillStyle = isSel ? "#f0f6fc" : col;
+      ctx.fillText(call, p.x + 10, p.y - 2);
+      ctx.fillStyle = "#98abc2";
+      ctx.fillText(`${altTxt}${vrArrow} ${spdTxt}`.trim(), p.x + 10, p.y + 10);
+    }
+
+    ctx.restore();
+  }
+
+  function updateAdsbView(snap) {
+    const adsb = snap.adsb || { aircraft: [], tracked_count: 0, with_position: 0, frames_per_sec: 0 };
+    document.getElementById("adsbStatsSummary").textContent =
+      `${adsb.tracked_count} tracked • ${adsb.with_position} pos • ${adsb.frames_per_sec.toFixed(1)} msg/s`;
+
+    const gSlider = document.getElementById("adsbGainSlider");
+    if (document.activeElement !== gSlider) gSlider.value = snap.gain_tenth_db;
+    document.getElementById("adsbGainVal").textContent = snap.gain_auto
+      ? "AGC"
+      : `${(snap.gain_tenth_db / 10).toFixed(1)} dB`;
+
+    drawRadar(adsb);
+
+    const hash = JSON.stringify(adsb.aircraft) + "|" + String(state.selectedIcao);
+    if (hash !== state.lastAdsbHash) {
+      state.lastAdsbHash = hash;
+      const tb = document.getElementById("adsbTableBody");
+      tb.innerHTML = "";
+      let selObj = null;
+      for (const a of adsb.aircraft) {
+        if (a.icao === state.selectedIcao) selObj = a;
+        const tr = document.createElement("tr");
+        if (a.icao === state.selectedIcao) tr.classList.add("row-selected");
+        const vr = a.vrate_fpm != null ? (a.vrate_fpm > 0 ? `+${a.vrate_fpm}` : `${a.vrate_fpm}`) : "—";
+        tr.innerHTML = `
+          <td><strong>${a.callsign || "—"}</strong> <span class="mono subtle">${a.icao}</span></td>
+          <td class="mono">${a.altitude_ft != null ? a.altitude_ft.toLocaleString() : "—"}</td>
+          <td class="mono">${a.speed_kt != null ? Math.round(a.speed_kt) : "—"}</td>
+          <td class="mono">${a.heading_deg != null ? `${Math.round(a.heading_deg)}°` : "—"}</td>
+          <td class="mono">${vr}</td>
+          <td class="mono">${a.msg_count}</td>
+          <td class="mono subtle">${a.age_sec.toFixed(0)}s</td>
+        `;
+        tr.addEventListener("click", () => {
+          state.selectedIcao = a.icao;
+          state.lastAdsbHash = "";
+          updateAdsbView(state.snap);
+        });
+        tb.appendChild(tr);
+      }
+
+      const card = document.getElementById("adsbSelectedCard");
+      if (selObj) {
+        const posStr = selObj.lat != null ? `${selObj.lat.toFixed(4)}, ${selObj.lon.toFixed(4)}` : "Waiting for Even/Odd CPR fix";
+        card.textContent =
+          `${selObj.callsign || selObj.icao} (ICAO ${selObj.icao})  •  Alt: ${selObj.altitude_ft ?? "—"} ft  •  Spd: ${selObj.speed_kt ?? "—"} kt  •  Hdg: ${selObj.heading_deg ?? "—"}°  •  Pos: ${posStr}  •  RSSI: ${selObj.rssi_db} dB`;
+      } else {
+        card.textContent =
+          adsb.tracked_count > 0
+            ? "Click any aircraft on the radar scope or table to inspect flight telemetry."
+            : "1090.0 MHz ADS-B active — connect a VHF/UHF or 1090 MHz antenna (or switch to Demo simulator to test live flights).";
+      }
+    }
+  }
+
   // --- UI Population Helpers ---
   function renderBands() {
     const bar = document.getElementById("bandBar");
@@ -628,6 +853,19 @@
   function applySnapshot(snap) {
     const prevBand = state.snap ? state.snap.band_id : null;
     state.snap = snap;
+
+    // Sync Radio vs ADS-B 1090 mode layout
+    const appMode = snap.app_mode === "adsb" ? "adsb" : "radio";
+    state.appMode = appMode;
+    document.getElementById("app").classList.toggle("adsb-mode", appMode === "adsb");
+    document.getElementById("adsbSection").classList.toggle("hidden", appMode !== "adsb");
+    document.getElementById("appModeRadioBtn").classList.toggle("active", appMode === "radio");
+    document.getElementById("appModeAdsbBtn").classList.toggle("active", appMode === "adsb");
+    if (appMode === "adsb") {
+      document.getElementById("deviceStatus").textContent = `${snap.device_label} • 1090 MHz ADS-B`;
+      updateAdsbView(snap);
+      return;
+    }
 
     if (snap.retune_seq !== state.lastRetuneSeq) {
       state.lastRetuneSeq = snap.retune_seq;
@@ -814,6 +1052,44 @@
       const v = Number(document.getElementById("stepSelect").value);
       return v > 0 ? v : null;
     };
+
+    // App Mode Switcher: Radio vs ADS-B 1090 MHz Radar
+    document.getElementById("appModeRadioBtn").addEventListener("click", async () => {
+      await apiCmd("set_app_mode", { mode: "radio" });
+      showToast("Radio Mode active");
+    });
+    document.getElementById("appModeAdsbBtn").addEventListener("click", async () => {
+      await apiCmd("set_app_mode", { mode: "adsb" });
+      showToast("ADS-B 1090 MHz Aircraft Radar active (2.0 MSps)");
+    });
+    document.getElementById("adsbRangeSelect").addEventListener("change", (e) => {
+      state.adsbRangeNm = Number(e.target.value) || 100;
+    });
+    document.getElementById("adsbGainSlider").addEventListener("input", (e) => {
+      const g = Number(e.target.value);
+      document.getElementById("adsbGainVal").textContent = `${(g / 10).toFixed(1)} dB`;
+      apiCmd("set_rf_gain", { auto: false, gain_tenth_db: g });
+    });
+    document.getElementById("adsbClearBtn").addEventListener("click", () => apiCmd("clear_adsb"));
+    document.getElementById("radarCanvas").addEventListener("click", (e) => {
+      const r = e.target.getBoundingClientRect();
+      const x = e.clientX - r.left;
+      const y = e.clientY - r.top;
+      let best = null;
+      let bestDist = 24;
+      for (const pt of state.radarAircraftPts) {
+        const d = Math.hypot(pt.x - x, pt.y - y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = pt.icao;
+        }
+      }
+      if (best) {
+        state.selectedIcao = best;
+        state.lastAdsbHash = "";
+        if (state.snap) updateAdsbView(state.snap);
+      }
+    });
 
     document.getElementById("quickTuneForm").addEventListener("submit", async (e) => {
       e.preventDefault();

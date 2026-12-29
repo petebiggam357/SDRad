@@ -122,13 +122,7 @@ class UserConfigStore:
         lockouts = [int(f) for f in raw.get("lockout_freqs_hz", []) if isinstance(f, (int, float))]
 
         raw_sr = int(raw.get("sample_rate_hz", 1_920_000))
-        # Upgrade legacy non-48kHz-multiple sample rates automatically
-        if raw_sr == 2_048_000 or raw_sr >= 1_500_000:
-            norm_sr = 1_920_000
-        elif raw_sr == 1_024_000 or raw_sr < 1_500_000:
-            norm_sr = 1_152_000
-        else:
-            norm_sr = raw_sr
+        norm_sr = max(240_000, min(6_000_000, raw_sr))
 
         return RadioSettings(
             freq_hz=int(raw.get("freq_hz", 99_500_000)),

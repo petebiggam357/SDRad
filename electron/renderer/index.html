@@ -14,6 +14,11 @@
         <span class="brand-name">SDRad</span>
       </div>
 
+      <div class="mode-switch" role="group" aria-label="Application Mode">
+        <button id="appModeRadioBtn" class="btn btn-xs active" title="Normal Tabletop Radio &amp; Chatter Scanner">Radio</button>
+        <button id="appModeAdsbBtn" class="btn btn-xs" title="1090 MHz Mode-S ADS-B Live Aircraft Radar">&#9992; ADS-B 1090</button>
+      </div>
+
       <div class="control-group">
         <label class="sr-only" for="sdrSelect">SDR Receiver</label>
         <select id="sdrSelect" title="Select SDR Receiver (RTL-SDR, SoapySDR, rtl_tcp, Demo)"></select>
@@ -288,6 +293,59 @@
       </div>
     </section>
 
+    <!-- 6. ADS-B 1090 MHz Aircraft Radar View (shown when app_mode === 'adsb') -->
+    <section id="adsbSection" class="adsb-view hidden">
+      <div class="adsb-radar-card">
+        <div class="deck-hdr">
+          <h2>1090 MHz ADS-B Air Traffic Radar</h2>
+          <div class="adsb-radar-controls">
+            <label class="subtle">Range
+              <select id="adsbRangeSelect">
+                <option value="25">25 NM</option>
+                <option value="50">50 NM</option>
+                <option value="100" selected>100 NM</option>
+                <option value="200">200 NM</option>
+              </select>
+            </label>
+            <label class="subtle">1090 Gain
+              <input id="adsbGainSlider" type="range" min="0" max="496" value="445" style="width:92px;vertical-align:middle" />
+              <span id="adsbGainVal" class="mono subtle">44.5 dB</span>
+            </label>
+            <button id="adsbClearBtn" class="btn btn-xs">Clear</button>
+          </div>
+        </div>
+        <div class="radar-canvas-wrap">
+          <canvas id="radarCanvas" width="760" height="560"></canvas>
+        </div>
+        <div id="adsbSelectedCard" class="adsb-selected-card">
+          Click any aircraft on the radar scope or table to inspect flight telemetry.
+        </div>
+      </div>
+
+      <div class="deck-card adsb-table-card">
+        <div class="deck-hdr">
+          <h2>Live Aircraft</h2>
+          <span id="adsbStatsSummary" class="mono subtle">0 tracked • 0 pos • 0.0 msg/s</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Flight / ICAO</th>
+                <th>Alt (ft)</th>
+                <th>Spd</th>
+                <th>Hdg</th>
+                <th>V/S</th>
+                <th>Msgs</th>
+                <th>Age</th>
+              </tr>
+            </thead>
+            <tbody id="adsbTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- Status Footer -->
     <footer class="statusbar">
       <button id="deviceStatusBtn" class="status-link" title="Click to open SDR Device Settings">
@@ -333,8 +391,16 @@
         </label>
         <label>Sample Rate
           <select id="hwSampleRate">
-            <option value="1920000">1.92 MSps (Wideband Scan &amp; Exact 48 kHz)</option>
-            <option value="1152000">1.152 MSps (Low CPU &amp; Exact 48 kHz)</option>
+            <option value="240000">0.24 MSps (240 kHz — Ultra-Low CPU, Exact 48 kHz)</option>
+            <option value="960000">0.96 MSps (960 kHz — Low CPU, Exact 48 kHz)</option>
+            <option value="1024000">1.024 MSps (Classic RTL-SDR / CubicSDR)</option>
+            <option value="1152000">1.152 MSps (Low CPU, Exact 48 kHz)</option>
+            <option value="1440000">1.44 MSps (Balanced, Exact 48 kHz)</option>
+            <option value="1920000">1.92 MSps (Default Wideband, Exact 48 kHz)</option>
+            <option value="2048000">2.048 MSps (CubicSDR / SDR# Standard)</option>
+            <option value="2400000">2.40 MSps (Max Clean Wideband, Exact 48 kHz)</option>
+            <option value="2560000">2.56 MSps (High Wideband)</option>
+            <option value="2880000">2.88 MSps (Max RTL-SDR, Exact 48 kHz)</option>
           </select>
         </label>
         <label>Frequency Correction (PPM)

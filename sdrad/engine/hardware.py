@@ -515,7 +515,11 @@ class RtlSdrDevice(BaseRFSource):
                 break
 
     def _normalize_sample_rate(self, rate_hz: int) -> int:
-        return 1_920_000 if int(rate_hz) >= 1_500_000 else 1_152_000
+        # RTL2832U supports 225 kSps..300 kSps and 900 kSps..3.2 MSps natively
+        r = int(rate_hz)
+        if 225_000 <= r <= 300_000:
+            return r
+        return max(900_000, min(3_200_000, r))
 
     def open(self) -> None:
         if self._lib is None:
@@ -960,6 +964,7 @@ class SimulatedRFSource(BaseRFSource):
         self._sample_cursor = 0
         self._rng = np.random.default_rng(42)
         self._t0 = time.monotonic()
+        self._demo_adsb = None
 
     def open(self) -> None:
         self._t0 = time.monotonic()
@@ -970,6 +975,17 @@ class SimulatedRFSource(BaseRFSource):
             fs = float(self.sample_rate_hz)
             fc = self.center_freq_hz
             n = self.block_samples
+            if 1_089_000_000 <= fc <= 1_091_000_000:
+                if self._demo_adsb is None:
+                    from sdrad.engine.adsb import DemoAdsbTraffic
+
+                    self._demo_adsb = DemoAdsbTraffic()
+                iq = self._demo_adsb.generate_iq_block(n_samples=n)
+                if self.pace_realtime:
+                    rem = (n / max(fs, 1.0)) - (time.monotonic() - t_start)
+                    if rem > 0.001:
+                        time.sleep(rem)
+                return iq
             idx = self._sample_cursor + np.arange(n, dtype=np.float64)
             self._sample_cursor += n
 

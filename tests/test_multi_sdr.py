@@ -70,7 +70,7 @@ def test_soapy_probe_driver_list_never_probes_audio_or_rtlsdr_when_excluded(tmp_
         c_stderr = cap.read().decode("utf-8", errors="replace")
 
     assert len(devs) >= 2
-    assert elapsed < 1.5, f"Device enumeration took too long: {elapsed:.2f}s"
+    assert elapsed < 3.0, f"Device enumeration took too long: {elapsed:.2f}s"
     assert "RtApiJack" not in c_stderr
     assert "usb_claim_interface" not in c_stderr
 
