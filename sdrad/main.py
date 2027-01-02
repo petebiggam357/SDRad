@@ -62,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("SDRad")
     app.setApplicationVersion(__version__)
+    app.setDesktopFileName("sdrad")
 
     config_store = (
         UserConfigStore(Path("/tmp/sdrad-screenshot-settings.json"))

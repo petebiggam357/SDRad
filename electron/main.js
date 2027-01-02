@@ -6,6 +6,10 @@ const fs = require("fs");
 const path = require("path");
 
 app.setName("SDRad");
+if (typeof app.setDesktopName === "function") {
+  app.setDesktopName("sdrad.desktop");
+}
+app.commandLine.appendSwitch("class", "sdrad");
 
 // Allow WebAudio 48 kHz Stereo AudioWorklet to play immediately on launch without a manual click
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
@@ -169,6 +173,10 @@ async function createWindow() {
       nodeIntegration: false,
     },
   });
+
+  if (process.platform === "linux" && appIcon && !appIcon.isEmpty() && typeof mainWindow.setIcon === "function") {
+    mainWindow.setIcon(appIcon);
+  }
 
   await mainWindow.loadURL(`${apiBase}/index.html`);
 

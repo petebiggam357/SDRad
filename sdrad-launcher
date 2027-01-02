@@ -5,4 +5,14 @@ export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+
+if [[ "$(uname -s)" == "Linux" ]]; then
+  DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+  DESKTOP_FILE="${DATA_HOME}/applications/sdrad.desktop"
+  ICON_FILE="${DATA_HOME}/icons/hicolor/512x512/apps/sdrad.png"
+  if [[ ! -f "${DESKTOP_FILE}" || ! -f "${ICON_FILE}" || "${SCRIPT_DIR}/assets/icon.png" -nt "${ICON_FILE}" ]]; then
+    "${SCRIPT_DIR}/scripts/install-desktop.sh" --quiet || true
+  fi
+fi
+
 exec python3 -m sdrad "$@"

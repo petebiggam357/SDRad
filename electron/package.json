@@ -1,6 +1,7 @@
 {
   "name": "sdrad-desktop",
   "productName": "SDRad",
+  "desktopName": "sdrad.desktop",
   "version": "0.0.1-alpha",
   "description": "Cross-platform Electron tabletop SDR receiver, world presets & chatter scanner",
   "main": "main.js",
